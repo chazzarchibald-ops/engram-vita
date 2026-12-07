@@ -68,7 +68,7 @@ Settings > System > Engram
 
 - **Engram Music Player** on the lock screen: a coverflow of your songs while the Music app plays. Swipe the covers to change song, or use the play, previous and next buttons and the seek bar. Show When Paused, Keep Playing When Screen Off (the power button turns the screen off instead of sleeping while music plays), Color Flow (the player, or the whole lock screen, coloured from the cover, like ColorFlow for iOS) with a Transparent Background, Music Pulse (an outline that glows with the bass, loudness or frequency), and a cover cache.
 - **Visualizer**, a recreation of Mitsuha Forever for iOS: Wave, Bar, Line, Dot or Siri, behind the lock screen or in the player, coloured from the cover, Siri's colours or one of your choice.
-- **Fluid**: smoke behind the lock screen's clock that swirls as you drag your finger, like Fluid Widget and SmokeBoard for iOS, up to HD 384 x 216, in Rainbow, Ocean, Ember or Smoke. It can burst with the beat of the music (React to Music) and keep going while a game runs. See [Fluid](#fluid).
+- **Fluid**: smoke behind the lock screen's clock that swirls as you drag your finger, like Fluid Widget and SmokeBoard for iOS, up to HD 320 x 180, in Rainbow, Ocean, Ember or Smoke. It can burst with the beat of the music (React to Music) and keep going while a game runs. See [Fluid](#fluid).
 - **Quick Menu:** the playing song's cover in the quick menu, and Color Flow for the whole quick menu.
 - **Loading Animations:** Orbit, Comet, Bounce, Ripple, Atom, Equalizer, Flip or Grid in place of the system's loading ring, at boot, in LiveArea, in "Please wait" boxes and in the system apps.
 - **Keyboard & Keypad font:** the on-screen keyboard's and the number keypad's keys in a font of your own, everywhere.
@@ -298,7 +298,7 @@ Colored smoke that swirls as you drag your finger behind the lock screen's clock
 | Setting | Where | Default | What it does |
 |---|---|---|---|
 | Fluid | Lock Screen > Fluid | Off | Smoke on the lock screen, behind the clock |
-| Grid Size | Lock Screen > Fluid | 64 x 36 | How fine the smoke is: 48 x 27, 64 x 36, 96 x 54, 128 x 72, HD 160 x 90, HD 192 x 108, HD 256 x 144, HD 320 x 180 or HD 384 x 216. The HD sizes are a 64 x 36 flow carrying the colour on the finer grid, worked out on three cores. If one is too big for the memory there is, Engram takes the next one down that fits |
+| Grid Size | Lock Screen > Fluid | 64 x 36 | How fine the smoke is: 48 x 27, 64 x 36, 96 x 54, 128 x 72, HD 160 x 90, HD 192 x 108, HD 256 x 144 or HD 320 x 180 (HD 384 x 216 was taken out in 2.0: SceShell crashed with it on a 3.60 Vita). The HD sizes are a 64 x 36 flow carrying the colour on the finer grid, worked out on three cores. If one is too big for the memory there is, Engram takes the next one down that fits |
 | Colors | Lock Screen > Fluid | Rainbow | Rainbow, Ocean (blues and greens), Ember (reds and oranges) or Smoke (white) |
 | Changing Colors | Lock Screen > Fluid | On | The color moves on as you drag, so the trail keeps its old colors and new ones come in behind your finger, like SmokeBoard Pro. Off, each drag is one color |
 | Idle Puffs | Lock Screen > Fluid | On | A puff of color drifts in now and then while you're not touching the screen |

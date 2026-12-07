@@ -677,7 +677,7 @@ typedef struct {
 static const Project PROJECTS[] = {
 	{"Tweaks Reborn", "Plugin", RGB(0xFF, 0x8A, 0x4C), "T", "tweaks",
 	 "Brings your plugins' settings pages together in one Tweaks Reborn menu in Settings.",
-	 "github.com/chazzarchibald-ops/vita-tweaks-plugins",
+	 "github.com/chazzarchibald-ops/vita-tweaks-reborn",
 	 {"Adds a Tweaks Reborn row to Settings, straight under HENkaku Settings, and moves every plugin's settings "
 	  "page into it.",
 	  "Icons: choose the icon of its row in Settings and of every plugin it lists, from badges for Engram, "
@@ -704,7 +704,7 @@ static const Project PROJECTS[] = {
 #define PROJECT_COUNT 2
 #define PROJECT_TWEAKS 0
 #define PROJECT_CYBERFLOW 1
-#define TWEAKS_REPO "chazzarchibald-ops/vita-tweaks-plugins"
+#define TWEAKS_REPO "chazzarchibald-ops/vita-tweaks-reborn"
 #define TWEAKS_VPK "tweaks_installer.vpk" // its own installer: it is what gets installed, not the plugin
 #define CYBERFLOW_REPO "chazzarchibald-ops/CyberFLow-Launcher"
 #define CYBERFLOW_VPK "*.vpk" // its name has the version in it

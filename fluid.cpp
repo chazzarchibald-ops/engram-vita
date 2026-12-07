@@ -107,7 +107,7 @@ static bool cur_place_is_lock(void);
 // and the colour (dye) on one as fine or finer, carried along by the flow read
 // in between its cells. The fine colour is what the eye sees, and costs far
 // less than a fine flow would: no pressure solve on it. The HD sizes (Lock
-// Screen > Fluid) keep the flow at 64 x 36 and the colour at up to 384 x 216.
+// Screen > Fluid) keep the flow at 64 x 36 and the colour at up to 320 x 180.
 //
 // The colour is kept in two sets that take turns: each step reads one and
 // writes the other, so the colour pass can be shared out by rows between
@@ -118,11 +118,11 @@ static bool cur_place_is_lock(void);
 // what SceShell must keep. Each step rounds up or down at random, by how near
 // it is, so faint colour still fades as it did at 16 bits, not in steps.
 
-static const int GRID_W[FLUID_LOCK_GRID_COUNT] = {48, 64, 96, 128, 64, 64, 64, 64, 64};
-static const int GRID_H[FLUID_LOCK_GRID_COUNT] = {27, 36, 54, 72, 36, 36, 36, 36, 36};
-static const int DYE_W[FLUID_LOCK_GRID_COUNT] = {48, 64, 96, 128, 160, 192, 256, 320, 384};
-static const int DYE_H[FLUID_LOCK_GRID_COUNT] = {27, 36, 54, 72, 90, 108, 144, 180, 216};
-static const int JACOBI[FLUID_LOCK_GRID_COUNT] = {20, 20, 16, 12, 20, 20, 20, 20, 20}; // pressure passes
+static const int GRID_W[FLUID_LOCK_GRID_COUNT] = {48, 64, 96, 128, 64, 64, 64, 64};
+static const int GRID_H[FLUID_LOCK_GRID_COUNT] = {27, 36, 54, 72, 36, 36, 36, 36};
+static const int DYE_W[FLUID_LOCK_GRID_COUNT] = {48, 64, 96, 128, 160, 192, 256, 320};
+static const int DYE_H[FLUID_LOCK_GRID_COUNT] = {27, 36, 54, 72, 90, 108, 144, 180};
+static const int JACOBI[FLUID_LOCK_GRID_COUNT] = {20, 20, 16, 12, 20, 20, 20, 20}; // pressure passes
 static const float FADE_PER_S[FLUID_FADE_COUNT] = {0.9f, 0.4f, 0.18f}; // Short, Medium, Long
 #define DYE_ONE 256.0f     // 1.0 of colour; 1023 is 4
 #define DYE_MAX 1023
@@ -142,7 +142,7 @@ static int DW, DH, DS;             // the colour grid, the same way
 static void *mem;                  // the first piece: there's a simulation
 static float *u, *v, *u0, *v0, *pr, *dv;
 static float *uc, *vc; // the flow the colour moves with: a copy, so the next flow step can run beside it
-#define MAX_DYE_W 384
+#define MAX_DYE_W 320
 #define MAX_FLOW_W 128
 // In the flow's piece of memory, not static: Engram's static memory must end
 // before 0x24000 into its data segment. The sixth test build's 3 KB of

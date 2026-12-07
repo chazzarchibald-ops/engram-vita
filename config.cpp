@@ -387,7 +387,9 @@ static void clamp_config(Config *cfg) {
 	cfg->fluid_lock = cfg->fluid_lock ? 1 : 0;
 	cfg->fluid_lock_shift = cfg->fluid_lock_shift ? 1 : 0;
 	cfg->fluid_lock_puffs = cfg->fluid_lock_puffs ? 1 : 0;
-	if (cfg->fluid_lock_grid < 0 || cfg->fluid_lock_grid >= FLUID_LOCK_GRID_COUNT)
+	if (cfg->fluid_lock_grid >= FLUID_LOCK_GRID_COUNT) // HD 384 x 216, taken out: the next size down
+		cfg->fluid_lock_grid = FLUID_GRID_HD320;
+	if (cfg->fluid_lock_grid < 0)
 		cfg->fluid_lock_grid = FLUID_GRID_64;
 	if (cfg->fluid_lock_colors < 0 || cfg->fluid_lock_colors >= FLUID_COLORS_COUNT)
 		cfg->fluid_lock_colors = FLUID_RAINBOW;

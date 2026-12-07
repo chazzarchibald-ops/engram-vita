@@ -470,7 +470,7 @@ static const char *const MUSIC_PULSE_NAMES[MUSIC_PULSE_COUNT] = {"Off", "Lock Sc
 static const char *const PULSE_SRC_NAMES[PULSE_SRC_COUNT] = {"Bass", "Loudness", "Frequency"};
 static const char *const FLUID_GRID_NAMES[] = {"48 x 27",     "64 x 36",      "96 x 54",     "128 x 72",
                                                "HD 160 x 90", "HD 192 x 108", "HD 256 x 144",
-                                               "HD 320 x 180", "HD 384 x 216"};
+                                               "HD 320 x 180"};
 static const char *const FLUID_COLOR_NAMES[] = {"Rainbow", "Ocean", "Ember", "Smoke"};
 static const char *const FLUID_FADE_NAMES[] = {"Short", "Medium", "Long"};
 static const char *const FLUID_FPS_NAMES[] = {"30 fps", "60 fps"};
@@ -785,7 +785,7 @@ static const char *hint_for(const char *key) {
 		       "unlock. It rests while a game or app is running unless While a Game Runs is on.";
 	if (str_eq(key, KEY_FLUID_LOCK_GRID))
 		return "How fine the smoke is. The HD sizes keep the swirling at 64 x 36 and draw the color much finer, "
-		       "worked out on three cores, as the iOS tweaks do. 320 x 180 and 384 x 216 are a stress test. If one "
+		       "worked out on three cores, as the iOS tweaks do. 320 x 180 is a stress test. If one "
 		       "is too big for the memory there is, the next size down is used.";
 	if (str_eq(key, KEY_FLUID_LOCK_COLORS))
 		return "Rainbow: every color. Ocean: blues and greens. Ember: reds and oranges. Smoke: white.";

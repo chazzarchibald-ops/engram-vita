@@ -15,7 +15,7 @@ from PIL import Image
 UA = {'User-Agent': 'EngramInstaller', 'Accept': 'application/vnd.github+json'}
 FW, FH, FILL = 448, 254, (0x18, 0x1C, 0x2C)
 PROJECTS = [
-    ('tweaks', 'chazzarchibald-ops/vita-tweaks-plugins', 'screenshots', ['tweaks_installer.vpk', 'tweaks.suprx', '*.vpk']),
+    ('tweaks', 'chazzarchibald-ops/vita-tweaks-reborn', 'screenshots', ['tweaks_installer.vpk', 'tweaks.suprx', '*.vpk']),
     ('cyberflow', 'chazzarchibald-ops/CyberFLow-Launcher', 'Media/Screenshots', ['*.vpk', 'CyberFlow_data.zip', 'tweaks.suprx']),
 ]
 
@@ -92,7 +92,7 @@ def png_of(im, **kw):
 
 
 pngs = []
-for name, path in (('real_tweaks', 'chazzarchibald-ops/vita-tweaks-plugins/main/screenshots/tweaks-plugins.png'),
+for name, path in (('real_tweaks', 'chazzarchibald-ops/vita-tweaks-reborn/main/screenshots/tweaks-reborn.png'),
                    ('real_cyberflow', 'chazzarchibald-ops/CyberFLow-Launcher/main/Media/Screenshots/settings_menu.png')):
     pngs.append((name, get('https://raw.githubusercontent.com/' + path)))
 pngs.append(('rgb_wide', png_of(noise(301, 97, 'RGB'))))
