@@ -110,6 +110,8 @@ static void turn_page(Xform *t, const IconCtx *c, float pivot_y, float pivot_z, 
 		t->alpha = 0.0f;
 }
 
+static float fsqrt(float x);
+
 void effect_apply(int effect, Xform *t, const IconCtx *c) {
 	float p = c->p, ap = fabsf_(p);
 	float xfrac = clampf((c->bx - GRID_LEFT) / (GRID_RIGHT - GRID_LEFT), 0.0f, 1.0f);
@@ -176,6 +178,45 @@ void effect_apply(int effect, Xform *t, const IconCtx *c) {
 	case FX_CARD:
 		turn_page(t, c, 0.0f, 0.0f, p * PI);
 		break;
+
+	case FX_FAN: {
+		// Cylinder's EmotionUI (ViktorX11), turned so iOS's left is up. Its
+		// offset is positive for a page that has gone left (Cylinder takes the
+		// page's x from the scroll's), so here it's p. The page turns about its
+		// middle by 0.8 rad a page, anticlockwise as it rises, and in its own
+		// turned frame is pushed on 200 points a page along the scroll and
+		// left, towards the fan's hub, by 1.5 times a circle's sag (its radius
+		// twice the page's length). The script's numbers are an iPhone's 320
+		// points.
+		float k = c->span / 320.0f, rad = 2.0f * c->span, d = c->d;
+		float out = (rad - fsqrt(rad * rad - d * d)) * 1.5f;
+		float th = 0.8f * p;
+		float s = fsin(th), co = fcos(th);
+		float lx = t->x - out, ly = (t->y - d) + 200.0f * k * p;
+		t->x = lx * co - ly * s;
+		t->y = d + lx * s + ly * co;
+		t->rz += th;
+		break;
+	}
+
+	// Barrel's Page Slides: the pages are a deck of cards. One page scrolls
+	// as usual, on top; the other lies still underneath, a little smaller,
+	// and fades, as Engram can't say which page Paf draws over the other
+	// (and bubbles aren't opaque, so a page underneath would show through).
+	// Up: the page above slides off the deck; Down: the page below slides on.
+	case FX_SLIDE_UP:
+	case FX_SLIDE_DOWN: {
+		bool under = effect == FX_SLIDE_UP ? p < 0.0f : p > 0.0f;
+		if (!under)
+			break;
+		float k = 1.0f - 0.1f * clampf(ap, 0.0f, 1.0f);
+		t->x *= k;
+		t->y = (t->y - c->d) * k;
+		t->sx *= k;
+		t->sy *= k;
+		t->alpha *= ap < 1.0f ? 1.0f - ap : 0.0f;
+		break;
+	}
 
 	case FX_BLINDS: { // flips in place; past halfway the slat shows its back, so it's hidden
 		float phi = p * PI;

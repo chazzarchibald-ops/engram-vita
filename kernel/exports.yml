@@ -1,0 +1,17 @@
+engram_kernel:
+  attributes: 0
+  version:
+    major: 1
+    minor: 0
+  main:
+    start: module_start
+    stop: module_stop
+  libraries:
+    EngramKernel:
+      syscall: true
+      functions:
+        - engram_kernel_music
+        - engram_kernel_cover
+        - engram_kernel_keys
+        - engram_kernel_level
+        - engram_kernel_samples

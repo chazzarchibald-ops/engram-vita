@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define ENGRAM_VERSION "1.6"
+#define ENGRAM_VERSION "2.0"
 
 // Shadows and Wallpaper Parallax are shelved: neither worked on the console
 // (1.2 to 1.6, see README). Their code stays; set this to 0 to bring them back.
@@ -49,6 +49,9 @@ enum Effect {
 	FX_CUBE_IN,
 	FX_HINGE,
 	FX_CARD,
+	FX_FAN,
+	FX_SLIDE_UP,
+	FX_SLIDE_DOWN,
 	FX_BLINDS,
 	FX_SPIN,
 	FX_SHRINK,
@@ -111,6 +114,50 @@ enum ShadowLayer {
 	SHADOW_LAYER_COUNT
 };
 
+// Lock Screen > Music Player > Color Flow: the cover's colours on the player
+// only, or on the whole lock screen (the card, round it, the clock, the
+// notifications).
+enum ColorFlow { COLOR_FLOW_OFF, COLOR_FLOW_PLAYER, COLOR_FLOW_ALL, COLOR_FLOW_COUNT };
+
+// Lock Screen > Music Player > Music Pulse: which outline glows with the music.
+enum MusicPulse { MUSIC_PULSE_OFF, MUSIC_PULSE_LOCK, MUSIC_PULSE_PLAYER, MUSIC_PULSE_BOTH, MUSIC_PULSE_COUNT };
+// ... > Pulse Source: the music's bass, all of it, or its highs.
+enum PulseSource { PULSE_SRC_BASS, PULSE_SRC_LOUDNESS, PULSE_SRC_FREQUENCY, PULSE_SRC_COUNT };
+
+// System > Loading Animations: what Engram draws in place of the system's
+// loading animation (Paf's BusyIndicator, a ring of balls). Each time one
+// shows, one of the effects switched on, picked at random.
+enum LoadFx {
+	LOAD_ORBIT,     // three balls chasing round a circle
+	LOAD_COMET,     // a ball with a fading tail
+	LOAD_BOUNCE,    // three balls hopping in a row
+	LOAD_RIPPLE,    // rings of light spreading out
+	LOAD_ATOM,      // balls on crossed orbits round a core
+	LOAD_EQUALIZER, // bars rising and falling
+	LOAD_FLIP,      // a square flipping over and over in 3D
+	LOAD_GRID,      // a 3 x 3 grid of squares in a wave
+	LOAD_FX_COUNT
+};
+enum LoadSpeed { LOAD_SLOW, LOAD_NORMAL, LOAD_FAST, LOAD_SPEED_COUNT };
+
+// Lock Screen > Music Player > Visualizer (like the iOS tweak Mitsuha): each an
+// index into its list in settings.cpp, toggles 0 or 1.
+struct VisSettings {
+	int place, autohide, style, points, bar_spacing, bar_radius, line, color, custom, alpha, water, gain, siri_pos;
+};
+#define VIS_PLACE_COUNT 3 // no Both: the Vita crashed with it (2026-12-04); a saved Both reads as Lock Screen
+#define VIS_STYLE_COUNT 5
+#define VIS_POINTS_COUNT 7
+#define VIS_BAR_SPACING_COUNT 6
+#define VIS_BAR_RADIUS_COUNT 6
+#define VIS_LINE_COUNT 6
+#define VIS_COLOR_COUNT 3
+#define VIS_CUSTOM_COUNT 10
+#define VIS_ALPHA_COUNT 6
+#define VIS_WATER_COUNT 7
+#define VIS_GAIN_COUNT 7
+#define VIS_SIRI_POS_COUNT 3
+
 struct Config {
 	int enabled;   // Live Area > Scroll Animations' switch
 	int random;    // each scroll uses one of the chosen effects, picked at random
@@ -136,12 +183,37 @@ struct Config {
 	int app_fade_out;    // enum FadeOut: when the page you swipe away from fades out
 	int app_fade_in;     // enum FadeOut's values: when the page you swipe to fades in
 	int wall_layer;      // enum WallLayer: which widget Wallpaper Parallax moves (for testing)
+	int music_player;    // Lock Screen > Music Player: the player on the lock screen while music is on
+	int music_paused;    // the player stays while the music is paused
+	int music_keep;      // music the power button stops is played again
+	int music_colors;    // enum ColorFlow: the cover's colours on the player, or the whole lock screen
+	int music_see_through; // on Everything, the lock screen's colour lets the picture show through a little
+	int music_cache;     // each song's coverflow cover kept in COVER_CACHE_DIR, not made again
+	int music_pulse;     // enum MusicPulse: an outline glows with the music (engram_kernel.skprx)
+	int music_pulse_src; // enum PulseSource: what of the music it follows
+	VisSettings vis;     // the visualizer
+	int qm_cover;         // Quick Menu > Cover Art: the playing song's cover beside its title
+	int qm_colors;        // Quick Menu > Color Flow: the quick menu coloured from the cover
+	int qm_see_through;   // Quick Menu > Transparent Background
+	int load_on;          // System > Loading Animations' switch
+	int load_effect;      // its Animation: the one that plays (a LoadFx)
+	int load_fx[LOAD_FX_COUNT]; // load_effect as switches, for loading.cpp (set from it)
+	int load_speed;       // enum LoadSpeed
+	int fluid_lock;       // Lock Screen > Fluid: smoke behind the clock
+	int fluid_lock_grid;  // Lock Screen > Fluid's own Grid Size, Colors, Changing Colors, Idle Puffs, Fade
+	int fluid_lock_colors;
+	int fluid_lock_shift;
+	int fluid_lock_puffs;
+	int fluid_lock_fade;
+	int fluid_lock_fps;   // Frame Rate: 0 30 fps, 1 60 fps
+	int fluid_lock_game;  // While a Game Runs: 1 keeps the smoke going over a running game
+	int fluid_lock_music; // React to Music: enum FluidMusic
 	char font_file[FONT_NAME_MAX]; // Font > Live Area: a file in FONT_DIR, or empty for the system font
 	// Font > Apps, one per FONT_APPS entry, and Font > Lock Screen, Status
 	// Bar..., one per PLACE_KEYS entry: empty (or FONT_SYSTEM) for the system
 	// font, FONT_SAME to follow the Live Area's, or a file in FONT_DIR.
 	char app_font[17][FONT_NAME_MAX];
-	char place_font[4][FONT_NAME_MAX];
+	char place_font[5][FONT_NAME_MAX];
 };
 
 // Keys in the config file, and in the Settings page's /CONFIG/ENGRAM namespace.
@@ -168,6 +240,64 @@ struct Config {
 #define KEY_APP_FADE_OUT "app_fade_out"
 #define KEY_APP_FADE_IN "app_fade_in"
 #define KEY_WALL_LAYER "wall_layer"
+#define KEY_MUSIC "music_player"
+#define KEY_MUSIC_PAUSED "music_paused"
+#define KEY_MUSIC_KEEP "music_keep_playing"
+#define KEY_MUSIC_COLORS "music_colors"
+#define KEY_MUSIC_SEE_THROUGH "music_see_through"
+#define KEY_MUSIC_CACHE "music_cover_cache"
+#define KEY_MUSIC_PULSE "music_pulse"
+#define KEY_MUSIC_PULSE_SRC "music_pulse_source"
+#define KEY_VIS_PLACE "vis_place"
+#define KEY_VIS_AUTOHIDE "vis_autohide"
+#define KEY_VIS_STYLE "vis_style"
+#define KEY_VIS_POINTS "vis_points"
+#define KEY_VIS_BAR_SPACING "vis_bar_spacing"
+#define KEY_VIS_BAR_RADIUS "vis_bar_radius"
+#define KEY_VIS_LINE "vis_line_thickness"
+#define KEY_VIS_COLOR "vis_color"
+#define KEY_VIS_CUSTOM "vis_custom_color"
+#define KEY_VIS_ALPHA "vis_alpha"
+#define KEY_VIS_WATER "vis_water_level"
+#define KEY_VIS_GAIN "vis_overall_gain"
+#define KEY_VIS_SIRI_POS "vis_siri_position"
+#define COVER_CACHE_DIR "ur0:data/engram/Coverflow"
+#define KEY_QM_COVER "quick_cover"
+#define KEY_QM_COLORS "quick_colors"
+#define KEY_QM_SEE_THROUGH "quick_see_through"
+#define KEY_LOAD "loading_anim"
+#define KEY_LOAD_SPEED "loading_speed"
+#define KEY_LOAD_EFFECT "loading_effect"
+#define KEY_FLUID_LOCK "fluid_lock"
+#define KEY_FLUID_LOCK_GRID "fluid_lock_grid"
+#define KEY_FLUID_LOCK_COLORS "fluid_lock_colors"
+#define KEY_FLUID_LOCK_SHIFT "fluid_lock_changing_colors"
+#define KEY_FLUID_LOCK_PUFFS "fluid_lock_idle_puffs"
+#define KEY_FLUID_LOCK_FADE "fluid_lock_fade"
+#define KEY_FLUID_LOCK_FPS "fluid_lock_frame_rate"
+#define FLUID_FPS_COUNT 2
+#define KEY_FLUID_LOCK_GAME "fluid_lock_in_games"
+#define KEY_FLUID_LOCK_MUSIC "fluid_lock_music"
+// React to Music: Off, then what of the music the puffs follow, as PulseSource + 1.
+enum FluidMusic { FLUID_MUSIC_OFF, FLUID_MUSIC_BASS, FLUID_MUSIC_LOUDNESS, FLUID_MUSIC_FREQUENCY, FLUID_MUSIC_COUNT };
+// The HD ones are a 64 x 36 flow carrying colour on a finer grid (fluid.cpp).
+enum FluidGrid {
+	FLUID_GRID_48,
+	FLUID_GRID_64,
+	FLUID_GRID_96,
+	FLUID_GRID_128,
+	FLUID_GRID_HD160,
+	FLUID_GRID_HD192,
+	FLUID_GRID_HD256,
+	FLUID_GRID_HD320,
+	FLUID_GRID_HD384,
+	FLUID_LOCK_GRID_COUNT
+};
+enum FluidColors { FLUID_RAINBOW, FLUID_OCEAN, FLUID_EMBER, FLUID_SMOKE, FLUID_COLORS_COUNT };
+#define FLUID_FADE_COUNT 3
+enum FluidPlace { FLUID_LOCK, FLUID_PLACES }; // the lock screen only: the Live Area's went after the sixth test build
+extern const char *const LOAD_KEYS[LOAD_FX_COUNT];
+extern const char *const LOAD_NAMES[LOAD_FX_COUNT];
 #define KEY_FONT_FILE "font_file" // a string, not an int: the font's file name
 #define KEY_FONT "font"           // Settings' Home Screen font list: its index into the fonts found
 #define KEY_ENGRAM_ON "engram_on" // Settings' top switch: on while DISABLED_PATH doesn't exist (not in the config)
@@ -212,9 +342,9 @@ extern const FontApp FONT_APPS[FONT_APP_COUNT];
 // with a 3.4 MB status bar font (M PLUS Rounded) loaded beside three others,
 // it crashed during boot twice (1.1 test, 2026-11-13).
 #define PLACE_FONT_MAX (1024 * 1024)
-#define PLACE_COUNT 4
-#define PLACES_SHOWN 4
-enum PlaceId { PLACE_LOCK, PLACE_STATUS, PLACE_WARNING, PLACE_QUICK };
+#define PLACE_COUNT 5
+#define PLACES_SHOWN 5
+enum PlaceId { PLACE_LOCK, PLACE_STATUS, PLACE_WARNING, PLACE_QUICK, PLACE_KEYBOARD };
 extern const char *const PLACE_KEYS[PLACE_COUNT];  // "font_lock"...: config keys, file names
 extern const char *const PLACE_NAMES[PLACE_COUNT]; // "Lock Screen"...
 int place_key(const char *key);                    // the place a key is for, or -1
@@ -234,6 +364,9 @@ int font_app_key(const char *key);         // the app a KEY_APP_FONT key is for,
 const char *font_for_app(const Config *cfg, int app);
 // The same for a place (enum PlaceId).
 const char *font_for_place(const Config *cfg, int place);
+// keys.cpp: Keyboard & Keypad's keys drawn in its font (ur0:data/engram/keys), or the
+// system's again. Returns the keys drawn, 0 for the system's, < 0 if not made.
+int keys_update(const Config *cfg);
 
 void config_defaults(Config *cfg);
 // Reads CONFIG_PATH over the defaults. Returns 0 if the file was read.
@@ -249,6 +382,30 @@ bool str_starts(const char *s, const char *prefix);
 
 // Appends to LOG_PATH, unless Logging is off (NOLOG_PATH exists).
 void log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+// music.cpp: Lock Screen > Music Player. music_frame runs on SceShell's UI thread, every frame.
+void music_start(void);
+void music_stop(void);
+void music_frame(bool enabled, bool when_paused, bool keep_playing, int color_mode, bool see_through, bool cache,
+                 int pulse_mode, int pulse_source, const VisSettings *vis);
+// Quick Menu: the playing song's cover and Color Flow in the quick menu, every frame too.
+void quickmenu_frame(bool cover_on, bool colors_on, bool see_through);
+// System > Loading Animations (loading.cpp), each frame on SceShell's UI thread.
+void loading_frame(bool on, const int *fx, int speed);
+bool loading_first_stopped(void); // a loading animation SceShell started has stopped: at boot, the Live Area's
+// Fluid (fluid.cpp): fluid_frame once a frame on SceShell's UI thread steps the
+// simulation for the places shown last frame; each place's owner hands over its
+// plane (a ui::Widget) every frame it's on screen with fluid_show.
+struct Config;
+void fluid_frame(const Config *cfg);
+void fluid_show(int place, void *plane, bool on); // plane may be NULL: the place is up, without smoke
+void lock_fluid_frame(bool on, bool in_games); // music.cpp: the lock screen's plane
+float fluid_music_level(int source); // music.cpp: enum PulseSource, 0..1 against the song's own range, -1 with no music
+void memory_survey(const char *when); // fluid.cpp: SceShell's spare memory, to the log (UI thread)
+void loading_hooks_start(void); // SceShell's imports of BusyIndicator::Start and Stop, once Paf's loaded
+void loading_hooks_stop(void);
+void loading_app_start(void); // in another system app: its loading animations
+void loading_app_stop(void);
 void log_recheck(void); // look at Logging's switch again on the next line, not up to a second later
 bool file_exists(const char *path);
 void write_marker(const char *path);
@@ -285,3 +442,4 @@ bool font_name_ok(const char *name); // a plain file name ending .ttf, .otf or .
 int tai_sync(const Config *cfg);
 // SceShell's poll thread: reloads taiHEN's config after Settings changed it.
 void tai_reload_check(void);
+bool tai_lists_kernel_plugin(void); // engram_kernel.skprx in taiHEN's config

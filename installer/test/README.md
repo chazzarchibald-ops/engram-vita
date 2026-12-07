@@ -13,7 +13,7 @@ hand the result to the system's installer).
 
 `make_cases.py` asks GitHub for the latest release (the real answer is one of
 the cases) and needs a built `engram_installer.vpk`: give its path, or it
-looks in `..uild`.
+looks in `../build`.
 It writes `cases.h` and `expect_files.txt`, which aren't kept in the
 repository. Each case prints what the app would say and every file it would
 write, with the file's SHA-256, to compare with `expect_files.txt`.
@@ -57,3 +57,16 @@ time in Python.
 `projects.c` (the installs from "My other projects") and `live.c` (the
 lookups' thread and what it keeps on the memory card) have no test here: they
 are mostly calls to the network, the file system and the system's installer.
+
+## The list of Google Fonts
+
+`gcatalog.c` reading the list fonts.google.com loads, and saving it and
+reading it back as the app does on its next start. Python reads the same list
+and compares every field of every family, and the file name each would get:
+
+    curl -A EngramInstaller -o list.json https://fonts.google.com/metadata/fonts
+    arm-vita-eabi-gcc (the same options) -o catalog.elf catalog_harness.c -lgcc
+    arm-vita-eabi-run --memory-size 96m catalog.elf list.json > catalog_out.txt
+    python check_catalog.py list.json catalog_out.txt
+
+The list is Google's, so it isn't kept in the repository.

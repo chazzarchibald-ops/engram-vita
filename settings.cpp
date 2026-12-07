@@ -18,6 +18,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/modulemgr.h>
 #include <taihen.h>
 
@@ -44,6 +45,7 @@
 #define NID_REG_GET_INFO 0x58421DD1
 #define LIB_SCEPAFTOPLEVEL 0x4D9A9DD0
 #define NID_GET_TEXT 0x19CEFDA7
+#define NID_INIT_PLUGIN_FUNCTIONS 0xF5354FEF // the plugin's handlers; [6] is its buttons' (storageFormat)
 
 #define PAGE_ORIG_MAX 16384 // leave the System page alone if it is ever bigger
 #define GROUP_MAX 65536 // Font > Apps has a list of every font for each app
@@ -134,10 +136,13 @@ static const char *choice_name(const char *f) {
 
 // ---- the page ----
 
-static char group_xml[GROUP_MAX];
+// The page's buffers, made as Settings starts (settings_bufs): as statics
+// they were 156 KB in every process Engram loads into, SceShell too, whose
+// memory is all in use from boot (2026-12-04).
+static char *group_xml;
 static int group_len;
 static bool group_full; // something didn't fit: the page is rebuilt without Font > Apps
-static char page_buf[PAGE_ORIG_MAX + GROUP_MAX];
+static char *page_buf;
 
 // Turbo Storage leaves a System page over 16 KB alone (TS_PAGE_ORIG_MAX in
 // its storageturbo_settings.c), and Engram's rows with Font > Apps are about
@@ -145,13 +150,33 @@ static char page_buf[PAGE_ORIG_MAX + GROUP_MAX];
 // compact rows instead: everything but Font > Apps, about 9 KB, and a note.
 #define COMPACT_MAX 12288
 #define COMPACT_ROWS_MAX 10240 // with the 5.4 KB System page, under Turbo Storage's 16 KB
-static char compact_xml[COMPACT_MAX];
+static char *compact_xml;
 static int compact_len;
 static bool turbo_storage; // storageturbo.suprx is loaded here
 
+#define CLEAR_COVERS_ID "eg_clear_covers"
+
+static bool settings_bufs(void) {
+	if (group_xml)
+		return true;
+	const uint32_t size = GROUP_MAX + PAGE_ORIG_MAX + GROUP_MAX + COMPACT_MAX;
+	SceUID block = sceKernelAllocMemBlock("EngramSettings", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, (size + 0xFFF) & ~0xFFFu,
+	                                      NULL);
+	void *base = NULL;
+	if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0 || !base) {
+		log_line("settings: no memory block for the page (0x%08X)\n", (unsigned)block);
+		return false;
+	}
+	group_xml = (char *)base;
+	page_buf = group_xml + GROUP_MAX;
+	compact_xml = page_buf + PAGE_ORIG_MAX + GROUP_MAX;
+	group_xml[0] = compact_xml[0] = '\0';
+	return true;
+}
+
 static void put(const char *text) {
 	int n = str_len(text);
-	if (group_len + n >= GROUP_MAX) {
+	if (!group_xml || group_len + n >= GROUP_MAX) {
 		group_full = true;
 		return;
 	}
@@ -200,9 +225,15 @@ static void open_page(const char *id) {
 //     Motion Depth        switch, Style, Strength (Shadows, Wallpaper Parallax: shelved)
 //     Icon Placement      Layout, Strength, Folders, Folder Layout, Folder Strength
 //     App Page Animation  switch, Effect, Fade Out, Fade In, Intensity
+//   Lock Screen
+//     Coverflow Music Player  switch, Show When Paused, Keep Playing When Screen Off, Color Flow, Transparent Background,
+//                         Cache Cover Images, Clear Cover Cache (a button)
+//   Quick Menu            Cover Art, Color Flow, Transparent Background
+//   System
+//     Loading Animations  switch, Effects (one switch each), Speed
 //   Fonts                 Live Area, Lock Screen, Status Bar, Boot Warning, Quick Menu, Apps (a font for each system app), a note on fonts
 //   Credits
-// More categories (a Lock Screen one, say) go next to Live Area.
+// More categories go next to Live Area and Lock Screen.
 static void build_group(bool app_fonts, bool apps_note = false, bool place_fonts = true) {
 	group_len = 0;
 	group_full = false;
@@ -257,8 +288,63 @@ static void build_group(bool app_fonts, bool apps_note = false, bool place_fonts
 
 	put("</setting_list>"); // Live Area
 
-	// Font: the Live Area's list, one for each app, then a note on which
-	// fonts to use and where.
+	open_page("lockscreen");
+	open_page("music");
+	put_toggle(KEY_MUSIC);
+	put_toggle(KEY_MUSIC_PAUSED);
+	put_toggle(KEY_MUSIC_KEEP);
+	put_list(KEY_MUSIC_COLORS, "mcol", COLOR_FLOW_COUNT);
+	put_toggle(KEY_MUSIC_SEE_THROUGH);
+	put_list(KEY_MUSIC_PULSE, "mpul", MUSIC_PULSE_COUNT);
+	put_list(KEY_MUSIC_PULSE_SRC, "msrc", PULSE_SRC_COUNT);
+	put_toggle(KEY_MUSIC_CACHE);
+	open_page("visualizer");
+	put_list(KEY_VIS_PLACE, "vpl", VIS_PLACE_COUNT);
+	put_toggle(KEY_VIS_AUTOHIDE);
+	put_list(KEY_VIS_STYLE, "vsty", VIS_STYLE_COUNT);
+	put_list(KEY_VIS_SIRI_POS, "vsrp", VIS_SIRI_POS_COUNT);
+	put_list(KEY_VIS_POINTS, "vpts", VIS_POINTS_COUNT);
+	put_list(KEY_VIS_BAR_SPACING, "vbsp", VIS_BAR_SPACING_COUNT);
+	put_list(KEY_VIS_BAR_RADIUS, "vbra", VIS_BAR_RADIUS_COUNT);
+	put_list(KEY_VIS_LINE, "vlin", VIS_LINE_COUNT);
+	put_list(KEY_VIS_COLOR, "vcol", VIS_COLOR_COUNT);
+	put_list(KEY_VIS_CUSTOM, "vcus", VIS_CUSTOM_COUNT);
+	put_list(KEY_VIS_ALPHA, "valp", VIS_ALPHA_COUNT);
+	put_list(KEY_VIS_WATER, "vwat", VIS_WATER_COUNT);
+	put_list(KEY_VIS_GAIN, "vgan", VIS_GAIN_COUNT);
+	put("</setting_list>");
+	put("<button id=\"" CLEAR_COVERS_ID "\" title=\"eg_t_clear_covers\" icon=\"tex_spanner\" "
+	    "success_dialog_message=\"The cover cache is empty.\" "
+	    "error_dialog_message=\"Some covers couldn't be removed from ur0:data/engram/Coverflow.\"/>");
+	put("</setting_list>");
+	open_page("lockfluid"); // its own look: a simulation of its own
+	put_toggle(KEY_FLUID_LOCK);
+	put_list(KEY_FLUID_LOCK_GRID, "lfg", FLUID_LOCK_GRID_COUNT);
+	put_list(KEY_FLUID_LOCK_COLORS, "lfc", FLUID_COLORS_COUNT);
+	put_toggle(KEY_FLUID_LOCK_SHIFT);
+	put_toggle(KEY_FLUID_LOCK_PUFFS);
+	put_list(KEY_FLUID_LOCK_FADE, "lff", FLUID_FADE_COUNT);
+	put_list(KEY_FLUID_LOCK_FPS, "lfr", FLUID_FPS_COUNT);
+	put_list(KEY_FLUID_LOCK_MUSIC, "lfm", FLUID_MUSIC_COUNT);
+	put_toggle(KEY_FLUID_LOCK_GAME);
+	put("</setting_list>");
+	put("</setting_list>"); // Lock Screen
+
+	open_page("quickmenu");
+	put_toggle(KEY_QM_COVER);
+	put_toggle(KEY_QM_COLORS);
+	put_toggle(KEY_QM_SEE_THROUGH);
+	put("</setting_list>");
+
+	open_page("system");
+	open_page("loading");
+	put_toggle(KEY_LOAD);
+	put_list(KEY_LOAD_EFFECT, "ldfx", LOAD_FX_COUNT); // one at a time: a list, not switches
+	put_list(KEY_LOAD_SPEED, "ldsp", LOAD_SPEED_COUNT);
+	put("</setting_list>");
+
+	// Font, in System: the Live Area's list, one for each app, then a note on
+	// which fonts to use and where.
 	open_page("font");
 	put_list(KEY_FONT, "font", font_count + 1);
 	// Lock Screen, Status Bar...: System Font, Same as Live Area, then the fonts.
@@ -280,13 +366,23 @@ static void build_group(bool app_fonts, bool apps_note = false, bool place_fonts
 	if (apps_note)
 		put("<label id=\"eg_apps_note\" title=\"eg_an_title\" description=\"eg_an_text\"/>");
 	put("<label id=\"eg_font_note\" title=\"eg_fn_title\" description=\"eg_fn_text\"/>");
-	put("</setting_list>");
+	put("</setting_list>"); // Fonts
+	put("</setting_list>"); // System
 
 	// Credits: one plain text row. The text is its description, the smaller
 	// second line Settings rows can have, so it is all drawn at one smaller size
 	// (three label rows each fitted their own line, at different sizes).
 	put("<spacer id=\"eg_spacer\" height=\"24\"/>");
+	// One row's text is cut off past about nine lines (the sixth test build's
+	// ended at "Special"), so each credit is a row of its own, under a
+	// Credits heading.
 	put("<label id=\"eg_credits\" title=\"eg_c_title\" description=\"eg_c_text\"/>");
+	put("<label id=\"eg_credits_scroll\" title=\"eg_cs_title\" description=\"eg_cs_text\"/>");
+	put("<label id=\"eg_credits_depth\" title=\"eg_cd_title\" description=\"eg_cd_text\"/>");
+	put("<label id=\"eg_credits_vis\" title=\"eg_cv_title\" description=\"eg_cv_text\"/>");
+	put("<label id=\"eg_credits_flow\" title=\"eg_cc_title\" description=\"eg_cc_text\"/>");
+	put("<label id=\"eg_credits_fluid\" title=\"eg_cf_title\" description=\"eg_cf_text\"/>");
+	put("<label id=\"eg_credits_thanks\" title=\"eg_ct_title\" description=\"eg_ct_text\"/>");
 	put("</setting_list>");
 }
 
@@ -368,6 +464,40 @@ static const char *const WALL_LAYER_NAMES[WALL_LAYER_COUNT] = {"A: Inside Each P
                                                               "C: All the Pages"};
 static const char *const LAYOUT_NAMES[LAYOUT_COUNT] = {"Off (Vita Grid)", "Open Book", "Sphere", "Inverted Sphere"};
 static const char *const FOLDER_LAYOUT_NAMES[FOLDER_LAYOUT_COUNT] = {"Open Book", "Sphere", "Inverted Sphere"};
+static const char *const COLOR_FLOW_NAMES[COLOR_FLOW_COUNT] = {"Off", "Music Player Only", "Everything"};
+static const char *const MUSIC_PULSE_NAMES[MUSIC_PULSE_COUNT] = {"Off", "Lock Screen Outline",
+                                                                "Music Player Outline", "Both"};
+static const char *const PULSE_SRC_NAMES[PULSE_SRC_COUNT] = {"Bass", "Loudness", "Frequency"};
+static const char *const FLUID_GRID_NAMES[] = {"48 x 27",     "64 x 36",      "96 x 54",     "128 x 72",
+                                               "HD 160 x 90", "HD 192 x 108", "HD 256 x 144",
+                                               "HD 320 x 180", "HD 384 x 216"};
+static const char *const FLUID_COLOR_NAMES[] = {"Rainbow", "Ocean", "Ember", "Smoke"};
+static const char *const FLUID_FADE_NAMES[] = {"Short", "Medium", "Long"};
+static const char *const FLUID_FPS_NAMES[] = {"30 fps", "60 fps"};
+static const char *const FLUID_MUSIC_NAMES[FLUID_MUSIC_COUNT] = {"Off", "Bass", "Loudness", "Frequency"};
+static const char *const VIS_PLACE_NAMES[] = {"Off", "Lock Screen Background", "Music Player"};
+static const char *const VIS_STYLE_NAMES[] = {"Wave", "Bar", "Line", "Dot", "Siri"};
+static const char *const VIS_POINTS_NAMES[] = {"4", "6", "8", "12", "16", "24", "32"};
+static const char *const VIS_PX_NAMES[] = {"1 px", "2 px", "3 px", "5 px", "7 px", "10 px"};
+static const char *const VIS_RADIUS_NAMES[] = {"0 px", "2 px", "5 px", "10 px", "20 px", "30 px"};
+static const char *const VIS_PX2_NAMES[] = {"1 px", "2 px", "3 px", "5 px", "7 px", "10 px"};
+static const char *const VIS_COLOR_NAMES[] = {"Dynamic", "Siri", "Custom"};
+static const char *const VIS_CUSTOM_NAMES[] = {"White", "Black", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink"};
+static const char *const VIS_ALPHA_NAMES[] = {"10%", "20%", "40%", "60%", "80%", "100%"};
+static const char *const VIS_WATER_NAMES[] = {"10%", "20%", "30%", "40%", "50%", "60%", "75%"};
+static const char *const VIS_SIRI_POS_NAMES[] = {"Bottom", "Middle", "Top"};
+static const char *const VIS_GAIN_NAMES[] = {"25%", "50%", "75%", "100%", "150%", "200%", "300%"};
+static const char *const LOAD_SPEED_NAMES[LOAD_SPEED_COUNT] = {"Slow", "Normal", "Fast"};
+static const char *const LOAD_HINTS[LOAD_FX_COUNT] = {
+	"Three balls chase each other round a circle, speeding up and slowing down.",
+	"One ball races round a circle with a fading tail behind it.",
+	"Three balls hop up and down in a row, one after another.",
+	"Rings of light spread out from the middle and fade away.",
+	"Three balls on crossed orbits round a glowing core, like an atom.",
+	"Four bars rise and fall like a music equalizer.",
+	"A square flips over and over in 3D, first one way, then the other.",
+	"A 3 x 3 grid of squares grows and shrinks in a wave from corner to corner.",
+};
 static const char *const SHADOW_LAYER_NAMES[SHADOW_LAYER_COUNT] = {
 	"A: Under, Pushed Back", "B: Under, Pulled Forward", "C: Over, Pushed Back",
 	"D: Over, Pulled Forward", "E: Under, Far Back",      "F: Over, Far Back",
@@ -395,6 +525,28 @@ static const struct {
 	{"afade", FADE_OUT_NAMES, FADE_OUT_COUNT},
 	{"afin", FADE_IN_NAMES, FADE_OUT_COUNT},
 	{"wlay", WALL_LAYER_NAMES, WALL_LAYER_COUNT},
+	{"mcol", COLOR_FLOW_NAMES, COLOR_FLOW_COUNT},
+	{"mpul", MUSIC_PULSE_NAMES, MUSIC_PULSE_COUNT},
+	{"msrc", PULSE_SRC_NAMES, PULSE_SRC_COUNT},
+	{"vpl", VIS_PLACE_NAMES, VIS_PLACE_COUNT},
+	{"vsty", VIS_STYLE_NAMES, VIS_STYLE_COUNT},
+	{"vpts", VIS_POINTS_NAMES, VIS_POINTS_COUNT},
+	{"vbsp", VIS_PX_NAMES, VIS_BAR_SPACING_COUNT},
+	{"vbra", VIS_RADIUS_NAMES, VIS_BAR_RADIUS_COUNT},
+	{"vlin", VIS_PX2_NAMES, VIS_LINE_COUNT},
+	{"vcol", VIS_COLOR_NAMES, VIS_COLOR_COUNT},
+	{"vcus", VIS_CUSTOM_NAMES, VIS_CUSTOM_COUNT},
+	{"valp", VIS_ALPHA_NAMES, VIS_ALPHA_COUNT},
+	{"vwat", VIS_WATER_NAMES, VIS_WATER_COUNT},
+	{"vgan", VIS_GAIN_NAMES, VIS_GAIN_COUNT},
+	{"vsrp", VIS_SIRI_POS_NAMES, VIS_SIRI_POS_COUNT},
+	{"ldsp", LOAD_SPEED_NAMES, LOAD_SPEED_COUNT},
+	{"ldfx", LOAD_NAMES, LOAD_FX_COUNT},
+	{"lfg", FLUID_GRID_NAMES, FLUID_LOCK_GRID_COUNT},
+	{"lfc", FLUID_COLOR_NAMES, FLUID_COLORS_COUNT},
+	{"lff", FLUID_FADE_NAMES, FLUID_FADE_COUNT},
+	{"lfr", FLUID_FPS_NAMES, FLUID_FPS_COUNT},
+	{"lfm", FLUID_MUSIC_NAMES, FLUID_MUSIC_COUNT},
 };
 
 static const char *page_title(const char *id) {
@@ -416,6 +568,22 @@ static const char *page_title(const char *id) {
 		return "Apps";
 	if (str_eq(id, "apppage"))
 		return "App Page Animation";
+	if (str_eq(id, "lockscreen"))
+		return "Lock Screen";
+	if (str_eq(id, "music"))
+		return "Engram Music Player"; // the page; its switch keeps "Coverflow Music Player"
+	if (str_eq(id, "visualizer"))
+		return "Visualizer";
+	if (str_eq(id, "quickmenu"))
+		return "Quick Menu";
+	if (str_eq(id, "lockfluid"))
+		return "Fluid";
+	if (str_eq(id, "system"))
+		return "System";
+	if (str_eq(id, "loading"))
+		return "Loading Animations";
+	if (str_eq(id, "loadfx"))
+		return "Effects";
 	return NULL;
 }
 
@@ -444,6 +612,74 @@ static const char *title_for(const char *key) {
 		return "Layout";
 	if (str_eq(key, KEY_APP_ENABLED))
 		return "App Page Animation";
+	if (str_eq(key, KEY_MUSIC))
+		return "Coverflow Music Player";
+	if (str_eq(key, KEY_MUSIC_PAUSED))
+		return "Show When Paused";
+	if (str_eq(key, KEY_MUSIC_KEEP))
+		return "Keep Playing When Screen Off";
+	if (str_eq(key, KEY_MUSIC_COLORS))
+		return "Color Flow";
+	if (str_eq(key, KEY_MUSIC_SEE_THROUGH))
+		return "Transparent Background";
+	if (str_eq(key, KEY_MUSIC_PULSE))
+		return "Music Pulse";
+	if (str_eq(key, KEY_MUSIC_PULSE_SRC))
+		return "Pulse Source";
+	if (str_eq(key, KEY_VIS_PLACE))
+		return "Visualizer";
+	if (str_eq(key, KEY_VIS_AUTOHIDE))
+		return "Hide When Silent";
+	if (str_eq(key, KEY_VIS_STYLE))
+		return "Style";
+	if (str_eq(key, KEY_VIS_POINTS))
+		return "Number of Points";
+	if (str_eq(key, KEY_VIS_BAR_SPACING))
+		return "Bar Spacing";
+	if (str_eq(key, KEY_VIS_BAR_RADIUS))
+		return "Bar Corner Radius";
+	if (str_eq(key, KEY_VIS_LINE))
+		return "Line Thickness";
+	if (str_eq(key, KEY_VIS_COLOR))
+		return "Color";
+	if (str_eq(key, KEY_VIS_CUSTOM))
+		return "Custom Color";
+	if (str_eq(key, KEY_VIS_ALPHA))
+		return "Opacity";
+	if (str_eq(key, KEY_VIS_WATER))
+		return "Water Level";
+	if (str_eq(key, KEY_VIS_GAIN))
+		return "Gain";
+	if (str_eq(key, KEY_VIS_SIRI_POS))
+		return "Siri Position";
+	if (str_eq(key, KEY_MUSIC_CACHE))
+		return "Cache Cover Images";
+	if (str_eq(key, "clear_covers"))
+		return "Clear Cover Cache";
+	if (str_eq(key, KEY_QM_COVER))
+		return "Cover Art";
+	if (str_eq(key, KEY_FLUID_LOCK))
+		return "Fluid";
+	if (str_eq(key, KEY_FLUID_LOCK_GRID))
+		return "Grid Size";
+	if (str_eq(key, KEY_FLUID_LOCK_COLORS))
+		return "Colors";
+	if (str_eq(key, KEY_FLUID_LOCK_SHIFT))
+		return "Changing Colors";
+	if (str_eq(key, KEY_FLUID_LOCK_PUFFS))
+		return "Idle Puffs";
+	if (str_eq(key, KEY_FLUID_LOCK_FADE))
+		return "Fade";
+	if (str_eq(key, KEY_FLUID_LOCK_FPS))
+		return "Frame Rate";
+	if (str_eq(key, KEY_FLUID_LOCK_MUSIC))
+		return "React to Music";
+	if (str_eq(key, KEY_FLUID_LOCK_GAME))
+		return "While a Game Runs";
+	if (str_eq(key, KEY_QM_COLORS))
+		return "Color Flow";
+	if (str_eq(key, KEY_QM_SEE_THROUGH))
+		return "Transparent Background";
 	if (str_eq(key, KEY_WALL_LAYER))
 		return "Wallpaper Layer";
 	if (str_eq(key, KEY_FONT))
@@ -475,6 +711,15 @@ static const char *title_for(const char *key) {
 	for (int i = 0; i < FX_COUNT; i++)
 		if (str_eq(key, EFFECT_KEYS[i]))
 			return EFFECT_NAMES[i];
+	if (str_eq(key, KEY_LOAD))
+		return "Loading Animations";
+	if (str_eq(key, KEY_LOAD_SPEED))
+		return "Speed";
+	if (str_eq(key, KEY_LOAD_EFFECT))
+		return "Animation";
+	for (int i = 0; i < LOAD_FX_COUNT; i++)
+		if (str_eq(key, LOAD_KEYS[i]))
+			return LOAD_NAMES[i];
 	return NULL;
 }
 
@@ -498,7 +743,8 @@ static const char *hint_for(const char *key) {
 		       "this turned off by itself, please send the log in ur0:data/engram to my GitHub: "
 		       "github.com/chazzarchibald-ops/engram-vita/issues";
 	if (str_eq(key, KEY_LOGGING))
-		return "Engram writes what it does to ur0:data/engram/log.txt, which helps track down crashes. Turn this off "
+		return "Engram writes what it does to ur0:data/engram/log.txt, and its kernel plugin to kernel_log.txt beside "
+		       "it, which helps track down crashes. Turn this off "
 		       "if the home screen feels slow. If you're reporting a problem, turn it back on first and make the "
 		       "problem happen again, so the log shows it.";
 	if (str_eq(key, KEY_ENABLED))
@@ -522,6 +768,108 @@ static const char *hint_for(const char *key) {
 		       "the middle. Inverted Sphere: the inside of the ball.";
 	if (str_eq(key, KEY_LAYOUT_STRENGTH))
 		return "How far the pages are angled, or how round the ball is.";
+	if (str_eq(key, KEY_MUSIC))
+		return "While the Music app is playing, the lock screen shows an interactive coverflow of your songs on "
+		       "the left: swipe the covers to change song, with play, previous and next buttons and a bar you drag to seek. "
+		       "The clock and date move to the right.";
+	if (str_eq(key, KEY_MUSIC_PAUSED))
+		return "Keep the player on the lock screen while the music is paused. Turn off to show it only while "
+		       "music is playing.";
+	if (str_eq(key, KEY_MUSIC_KEEP))
+		return "While music plays with the screen off, the Vita doesn't go to sleep, so the music doesn't stop, and "
+		       "if the system stops it anyway, Engram plays it again where it stopped. Paused, the Vita sleeps as "
+		       "usual.";
+	if (str_eq(key, KEY_FLUID_LOCK))
+		return "Colored smoke behind the lock screen's clock that swirls as you drag your finger, like Fluid "
+		       "Widget and SmokeBoard for iOS. The lock screen works as usual. Its memory is freed when you "
+		       "unlock. It rests while a game or app is running unless While a Game Runs is on.";
+	if (str_eq(key, KEY_FLUID_LOCK_GRID))
+		return "How fine the smoke is. The HD sizes keep the swirling at 64 x 36 and draw the color much finer, "
+		       "worked out on three cores, as the iOS tweaks do. 320 x 180 and 384 x 216 are a stress test. If one "
+		       "is too big for the memory there is, the next size down is used.";
+	if (str_eq(key, KEY_FLUID_LOCK_COLORS))
+		return "Rainbow: every color. Ocean: blues and greens. Ember: reds and oranges. Smoke: white.";
+	if (str_eq(key, KEY_FLUID_LOCK_SHIFT))
+		return "The smoke's color changes as you drag, so the trail keeps its old colors and new ones come in "
+		       "behind your finger, like SmokeBoard Pro. Off, each drag is one color.";
+	if (str_eq(key, KEY_FLUID_LOCK_PUFFS))
+		return "Now and then a puff of color drifts in by itself while you're not touching the screen.";
+	if (str_eq(key, KEY_FLUID_LOCK_FPS))
+		return "How often the smoke moves on. The smoke is worked out on its own thread either way, but each new "
+		       "picture makes the Vita draw the screen again: 60 fps is smoother and keeps it drawing 60 times a "
+		       "second, 30 fps is lighter.";
+	if (str_eq(key, KEY_FLUID_LOCK_FADE))
+		return "How long the smoke lasts before it fades away.";
+	if (str_eq(key, KEY_FLUID_LOCK_MUSIC))
+		return "Puffs of color burst in with the music while it plays, bigger on the louder hits. Bass: the kick "
+		       "and bass line, below about 150 Hz. Loudness: all of the music together. Frequency: the high "
+		       "notes, above about 3 kHz, like hi-hats and cymbals. Needs engram_kernel.skprx.";
+	if (str_eq(key, KEY_FLUID_LOCK_GAME))
+		return "Keep the smoke going on the lock screen while a game or app is running. It shares the game's "
+		       "cores and memory while the lock screen is up, so a heavy game may slow down or the smoke may "
+		       "fall back to a smaller grid. Off, it rests until you leave the game.";
+	if (str_eq(key, KEY_QM_COVER))
+		return "In the quick menu you open by holding the PS button, the playing song's cover, under the Music "
+		       "icon beside its title and artist. Needs the Music app open.";
+	if (str_eq(key, KEY_QM_COLORS))
+		return "Color the whole quick menu from the cover of the song playing: its background, its text and the "
+		       "music buttons.";
+	if (str_eq(key, KEY_QM_SEE_THROUGH))
+		return "With Color Flow on, let what's behind show through the quick menu's color a little. Turn off for "
+		       "solid color.";
+	if (str_eq(key, KEY_MUSIC_SEE_THROUGH))
+		return "With Color Flow on, let what's behind show through the colors. On Everything, the lock screen's "
+		       "picture shows a little through its color; turn off for solid color. On Music Player Only, the "
+		       "player's panel stays see-through; turn off to fill it with the cover's background color.";
+	if (str_eq(key, KEY_VIS_PLACE))
+		return "Where the visualizer moves with the music: across the lock screen's card, behind the clock "
+		       "and the player, or in the music player's panel, behind the cover. One or the other. "
+		       "Needs engram_kernel.skprx.";
+	if (str_eq(key, KEY_VIS_AUTOHIDE))
+		return "Fade the visualizer away while the music is paused or silent. Off, it stays as a flat "
+		       "line.";
+	if (str_eq(key, KEY_VIS_STYLE))
+		return "Wave: water that ripples with the music, bass on the left, treble on the right. Bar: a bar for each point. Line: a line through the points. Dot: a "
+		       "dot at each point. Siri: three colored waves, like Siri's.";
+	if (str_eq(key, KEY_VIS_POINTS))
+		return "How many points (bars, dots) the visualizer has.";
+	if (str_eq(key, KEY_VIS_BAR_SPACING))
+		return "The gap between bars, in pixels.";
+	if (str_eq(key, KEY_VIS_BAR_RADIUS))
+		return "How round the tops of the bars are, in pixels.";
+	if (str_eq(key, KEY_VIS_LINE))
+		return "How thick the line is (and how big the dots are), in pixels.";
+	if (str_eq(key, KEY_VIS_COLOR))
+		return "Dynamic: the cover's color, as Color Flow picks it. Siri: pink, blue and green. Custom: "
+		       "the Custom Color below.";
+	if (str_eq(key, KEY_VIS_CUSTOM))
+		return "The color with Color on Custom.";
+	if (str_eq(key, KEY_VIS_ALPHA))
+		return "How solid the visualizer is.";
+	if (str_eq(key, KEY_VIS_WATER))
+		return "How full the Wave style's water is, as if filling a cup: its still level, from the bottom "
+		       "to the top. The water ripples up and down from it, its two ends always at this level.";
+	if (str_eq(key, KEY_VIS_SIRI_POS))
+		return "Where the Siri style's three waves sit: along the bottom, across the middle or along the "
+		       "top, always inside the card or the player.";
+	if (str_eq(key, KEY_VIS_GAIN))
+		return "How tall the visualizer gets. At 100%, the loudest music reaches the top.";
+	if (str_eq(key, KEY_MUSIC_PULSE_SRC))
+		return "What Music Pulse's glow follows. Bass: the kick and bass line, below about 150 Hz. Loudness: "
+		       "all of the music together. Frequency: the high notes, above about 3 kHz, like hi-hats, "
+		       "cymbals and the sharp edges of voices.";
+	if (str_eq(key, KEY_MUSIC_PULSE))
+		return "An outline glows bright with the beat of the music as it plays: the lock screen's card, the "
+		       "music player's panel, or both. It takes the cover's color with Color Flow on, white otherwise. Needs "
+		       "engram_kernel.skprx.";
+	if (str_eq(key, KEY_MUSIC_CACHE))
+		return "Saves every cover image the coverflow makes in ur0:data/engram/Coverflow, so covers load faster, "
+		       "even after a restart, instead of being made again. Warning: each cover takes about 75 KB of ur0, "
+		       "so with a lot of music the cache may fill up ur0. Clear Cover Cache empties it.";
+	if (str_eq(key, KEY_MUSIC_COLORS))
+		return "Color the lock screen from the cover of the song playing. Music Player Only colors the player's "
+		       "text, bar and panel. Everything also colors the lock screen around it: its background, the clock "
+		       "and the notifications.";
 	if (str_eq(key, KEY_APP_ENABLED))
 		return "Animate an app's page as you swipe left and right between the home screen and the apps you've opened.";
 	if (str_eq(key, KEY_FONT))
@@ -545,6 +893,11 @@ static const char *hint_for(const char *key) {
 	if (place_key(key) == PLACE_QUICK)
 		return "The font for the quick menu you open by holding the PS button. " PLACE_BASE_NOTE
 		       " Restart the Vita to apply. " PLACE_SIZE_NOTE;
+	if (place_key(key) == PLACE_KEYBOARD)
+		return "The font for the on-screen keyboard's and the number keypad's keys, on the home screen and in apps "
+		       "and games: the English keyboard's letters, digits and marks. Engram draws the keys in it as you "
+		       "pick it, and engram_kernel.skprx shows them, so it needs that installed. A .pvf font can't be "
+		       "used here. Restart the Vita to apply.";
 	if (str_eq(key, KEY_WALL_LAYER))
 		return "For testing: which part of the home screen carries your wallpaper. Try each one while tilting the "
 		       "Vita and note which one moves the wallpaper.";
@@ -572,6 +925,22 @@ static const char *hint_for(const char *key) {
 	for (int i = 0; i < FX_COUNT; i++)
 		if (str_eq(key, EFFECT_KEYS[i]))
 			return EFFECT_HINTS[i];
+	if (str_eq(key, KEY_LOAD))
+		return "Replace the system's loading animation (the ring of balls that spins after the boot warning and "
+		       "while the home screen, LiveArea, notifications and \"Please wait\" boxes load) with Engram's "
+		       "Animation, below. The system apps get them too: Engram adds its line for "
+		       "each one to taiHEN's config.txt while this is on, and takes it out again when it's off. Apps "
+		       "opened from then on have them. Videos, Party and near keep the system's.";
+	if (str_eq(key, KEY_LOAD_SPEED))
+		return "How fast the loading animations move.";
+	if (str_eq(key, KEY_LOAD_EFFECT))
+		return "The loading animation that plays. Orbit: three balls chase round a circle. Comet: a ball with a "
+		       "fading tail. Bounce: three balls hop in a row. Ripple: rings spread from the middle. Atom: balls on "
+		       "crossed orbits round a core. Equalizer: four bars rise and fall. Flip: a square flips in 3D. Grid: "
+		       "nine squares pulse in a wave.";
+	for (int i = 0; i < LOAD_FX_COUNT; i++)
+		if (str_eq(key, LOAD_KEYS[i]))
+			return LOAD_HINTS[i];
 	return NULL;
 }
 
@@ -638,6 +1007,18 @@ static const char *text_for(const char *id) {
 		return NULL;
 	if (str_eq(id, "eg_c_title"))
 		return "Credits";
+	if (str_eq(id, "eg_cs_title"))
+		return "Scroll Animations";
+	if (str_eq(id, "eg_cd_title"))
+		return "Motion Depth";
+	if (str_eq(id, "eg_cv_title"))
+		return "Visualizer";
+	if (str_eq(id, "eg_cc_title"))
+		return "Color Flow";
+	if (str_eq(id, "eg_cf_title"))
+		return "Fluid";
+	if (str_eq(id, "eg_ct_title"))
+		return "Special Thanks";
 	if (str_eq(id, "eg_fn_title"))
 		return "About Fonts";
 	if (str_eq(id, "eg_an_title"))
@@ -652,8 +1033,22 @@ static const char *text_for(const char *id) {
 		       "as blanks or boxes. An app's font needs Engram loaded into it: Engram lists itself under the app in "
 		       "taiHEN's config.txt when the app gets a font, and takes itself out on System Font.";
 	if (str_eq(id, "eg_c_text"))
-		return "Engram by badmanwazzy37. Scroll Animations are a faithful port of Cylinder for iOS by Reed "
-		       "Weichler (rweichler). Motion Depth is inspired by ShadowBoard for iOS.";
+		return "Engram by badmanwazzy37.";
+	if (str_eq(id, "eg_cs_text"))
+		return "A faithful recreation of Cylinder and Barrel for iOS, by Reed Weichler (rweichler) and Aaron Ash.";
+	if (str_eq(id, "eg_cd_text"))
+		return "Inspired by ShadowBoard for iOS by Phillip Tennen.";
+	if (str_eq(id, "eg_cv_text"))
+		return "A faithful recreation of Mitsuha Forever for iOS by Ryan Nair, ConorTheDev and Nepeta.";
+	if (str_eq(id, "eg_cc_text"))
+		return "A faithful recreation of ColorFlow for iOS by David Goldman.";
+	if (str_eq(id, "eg_cf_text"))
+		return "A faithful recreation of Fluid Widget by Ryu and SmokeBoard for iOS, with a simulation after Pavel "
+		       "Dobryakov's WebGL "
+		       "Fluid Simulation (MIT).";
+	if (str_eq(id, "eg_ct_text"))
+		return "Alan Poulain (alanpoulain) on GitHub, for help porting Engram to firmware 3.60, finding "
+		       "functions, and testing on 3.60.";
 	if (str_starts(id, "eg_p_"))
 		return page_title(id + 5);
 	if (str_starts(id, "eg_t_"))
@@ -712,6 +1107,87 @@ static int exit_process_patched(int res) {
 #endif
 static int ui_hooked;
 
+// Clear Cover Cache: every file in COVER_CACHE_DIR removed, a batch of names
+// at a time (not removed while the folder's being read). 0 for the success
+// dialog, else the error one.
+static int clear_cover_cache(void) {
+	int removed = 0, failed = 0;
+	unsigned kb = 0;
+	for (int pass = 0; pass < 64; pass++) {
+		static char names[32][64];
+		static unsigned sizes[32];
+		int n = 0;
+		SceUID d = sceIoDopen(COVER_CACHE_DIR);
+		if (d < 0)
+			break; // no folder: nothing cached
+		SceIoDirent e;
+		while (n < 32 && sceIoDread(d, &e) > 0) {
+			if (SCE_S_ISDIR(e.d_stat.st_mode))
+				continue;
+			sceClibStrncpy(names[n], e.d_name, sizeof(names[n]) - 1);
+			names[n][sizeof(names[n]) - 1] = 0;
+			sizes[n] = (unsigned)e.d_stat.st_size;
+			n++;
+		}
+		sceIoDclose(d);
+		int gone = 0;
+		for (int i = 0; i < n; i++) {
+			char path[128];
+			sceClibSnprintf(path, sizeof(path), COVER_CACHE_DIR "/%s", names[i]);
+			if (sceIoRemove(path) >= 0) {
+				gone++;
+				kb += (sizes[i] + 1023) / 1024;
+			}
+		}
+		removed += gone;
+		if (gone < n) {
+			failed = n - gone;
+			break;
+		}
+		if (n < 32)
+			break;
+	}
+	log_line("Clear Cover Cache: %d covers removed (%u KB), %d not\n", removed, kb, failed);
+	return failed ? 1 : 0;
+}
+
+typedef int (*ButtonFn)(const char *id, int a2, void *a3);
+static ButtonFn next_button;
+static SceUID funcs_hook = -1;
+static tai_hook_ref_t funcs_ref;
+
+static int button_patched(const char *id, int a2, void *a3) {
+	if (id && str_eq(id, CLEAR_COVERS_ID))
+		return clear_cover_cache();
+	return next_button ? next_button(id, a2, a3) : 0;
+}
+
+// scePafToplevelInitPluginFunctions(a1, a2, funcs): Engram's button handler in
+// funcs[6], the one before it called for every other button. Only for the
+// plugin whose page Engram's rows are on (a1[1] is the plugin's name, as
+// Turbo Wi-Fi reads it). 2.0 wrapped every plugin's with one saved handler,
+// so after the System page had loaded, other pages' buttons and events went
+// to console_info_plugin's handler: HENkaku Settings then failed with
+// C2-7976-9 (a 3.60 Vita, 2026-12-07).
+#define ROWS_PLUGIN "console_info_plugin"
+
+static int init_funcs_patched(void *a1, int a2, uint32_t *funcs) {
+	int ret = TAI_NEXT(init_funcs_patched, funcs_ref, a1, a2, funcs);
+	const char *plugin = a1 ? ((const char *const *)a1)[1] : NULL;
+	bool ours = plugin && (uintptr_t)plugin >= 0x80000000 && str_eq(plugin, ROWS_PLUGIN);
+	static int logs;
+	if (logs < 12) {
+		logs++;
+		log_line("plugin functions: %s%s\n", plugin && (uintptr_t)plugin >= 0x80000000 ? plugin : "(no name)",
+		         ours ? ": Engram's buttons" : "");
+	}
+	if (ours && funcs && funcs[6] != (uint32_t)button_patched) {
+		next_button = (ButtonFn)funcs[6];
+		funcs[6] = (uint32_t)button_patched;
+	}
+	return ret;
+}
+
 static bool is_ours(const char *category) {
 	return str_eq(category, CATEGORY);
 }
@@ -740,7 +1216,7 @@ static int load_xml_patched(void *out, void *buf, int size, void *a4) {
 			log_line("system page (%d bytes): insert point %d, Turbo Storage %s, %s rows (%d bytes)\n", size,
 			         at ? (int)(at - s) : -1, !turbo_storage ? "not loaded" : before_turbo ? "after Engram" : "first",
 			         before_turbo ? "compact" : "full", rows_len);
-			if (at) {
+			if (at && page_buf) {
 				int head = (int)(at - s);
 				sceClibMemcpy(page_buf, s, head);
 				sceClibMemcpy(page_buf + head, rows, rows_len);
@@ -818,6 +1294,8 @@ static int reg_set_int_patched(const char *category, const char *name, int value
 		int ret = config_save(&cfg);
 		log_line("set font = %s: save 0x%08X\n", cfg.font_file[0] ? cfg.font_file : "(system)", ret);
 		tai_sync(&cfg); // apps on Same as Live Area follow it
+		if (str_eq(cfg.place_font[PLACE_KEYBOARD], FONT_SAME))
+			keys_update(&cfg); // the keys follow it too
 		return 0;
 	}
 	if (is_ours(category) && place_key(name) >= 0) {
@@ -826,6 +1304,8 @@ static int reg_set_int_patched(const char *category, const char *name, int value
 		set_choice(f, value);
 		int ret = config_save(&cfg);
 		log_line("set %s font = %s: save 0x%08X\n", PLACE_NAMES[place], choice_name(f), ret);
+		if (place == PLACE_KEYBOARD)
+			keys_update(&cfg); // its keys drawn in the font now, for the next boot
 		return 0;
 	}
 	if (is_ours(category) && font_app_key(name) >= 0) {
@@ -840,6 +1320,7 @@ static int reg_set_int_patched(const char *category, const char *name, int value
 	if (is_ours(category)) {
 		int *field = config_field(&cfg, name);
 		if (field) {
+			log_line("setting %s = %d\n", name, value); // before the save: a crash in it shows here
 			*field = value;
 			if ((field == &cfg.enabled || field == &cfg.depth || field == &cfg.layout || field == &cfg.folder_place ||
 			     field == &cfg.app_enabled) &&
@@ -847,6 +1328,8 @@ static int reg_set_int_patched(const char *category, const char *name, int value
 				sceIoRemove(DISABLED_PATH); // a fresh chance after the crash guard tripped
 			int ret = config_save(&cfg);
 			log_line("set %s = %d: save 0x%08X\n", name, value, ret);
+			if (field == &cfg.load_on)
+				tai_sync(&cfg); // Loading Animations: Engram into the system apps, or out again
 		}
 		return 0;
 	}
@@ -905,8 +1388,10 @@ static SceUID load_start_module_patched(const char *path, SceSize args, void *ar
 		                                  (const void *)reg_get_info_patched);
 		text_hook = taiHookFunctionImport(&text_ref, "SceSystemSettingsCore", LIB_SCEPAFTOPLEVEL, NID_GET_TEXT,
 		                                  (const void *)get_text_patched);
-		log_line("settings core loaded: xml=0x%08X get=0x%08X set=0x%08X info=0x%08X text=0x%08X\n", xml_hook, get_hook,
-		         set_hook, info_hook, text_hook);
+		funcs_hook = taiHookFunctionImport(&funcs_ref, "SceSettings", LIB_SCEPAFTOPLEVEL, NID_INIT_PLUGIN_FUNCTIONS,
+		                                   (const void *)init_funcs_patched);
+		log_line("settings core loaded: xml=0x%08X get=0x%08X set=0x%08X info=0x%08X text=0x%08X buttons=0x%08X\n",
+		         xml_hook, get_hook, set_hook, info_hook, text_hook, funcs_hook);
 	}
 	return ret;
 }
@@ -922,11 +1407,13 @@ void settings_start(void) {
 	config_load(&cfg);
 	sceIoMkdir(FONT_DIR, 0777);
 	list_fonts();
+	settings_bufs();
 	build_group(false, true);
 	if (group_len > COMPACT_ROWS_MAX || group_full)
 		build_group(false, true, false);
-	compact_len = group_len < COMPACT_MAX ? group_len : 0;
-	sceClibMemcpy(compact_xml, group_xml, compact_len);
+	compact_len = group_xml && group_len < COMPACT_MAX ? group_len : 0;
+	if (compact_len)
+		sceClibMemcpy(compact_xml, group_xml, compact_len);
 	build_group(true);
 	if (group_full) {
 		log_line("the page didn't fit in %d bytes with Font > Apps: built without it\n", GROUP_MAX);
@@ -958,6 +1445,7 @@ void settings_stop(void) {
 #if ENGRAM_EXIT_TRACE
 	release(&exit_hook, exit_ref);
 #endif
+	release(&funcs_hook, funcs_ref);
 	release(&text_hook, text_ref);
 	release(&info_hook, info_ref);
 	release(&set_hook, set_ref);

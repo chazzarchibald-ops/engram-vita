@@ -27,6 +27,14 @@ static LiquidLayers layers;
 static ScePvfLibId pvf_lib;
 static ScePvfFontId fonts[2]; // by GfxFont
 static ScePvfFontId pvf_font; // the one in use
+static int pvf_font_index;    // and which it is, for the letters kept: a GfxFont, or 2 + a preview's handle
+static struct {
+	ScePvfFontId font;
+	void *data; // its file, which the library reads from
+	char path[128];
+	unsigned used;
+} previews[GFX_PREVIEWS];
+static unsigned preview_clock;
 static uint8_t cell_buf[CELL_W * LINE_H_MAX]; // one letter as the library draws it, 8 bits a pixel
 
 static void *alloc_block(const char *name, SceKernelMemBlockType type, unsigned size) {
@@ -70,22 +78,30 @@ static void draw_base(void) {
 
 // A font file of the VPK, read whole and opened from memory (the library
 // would otherwise keep going back to the file for each letter).
-static ScePvfFontId open_font(const char *path) {
+static ScePvfFontId open_font_data(const char *path, int max, void **data_out) {
 	SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
 	if (fd < 0)
 		return NULL;
 	int size = (int)sceIoLseek(fd, 0, SCE_SEEK_END);
 	sceIoLseek(fd, 0, SCE_SEEK_SET);
-	void *data = size > 0 ? malloc((size_t)size) : NULL;
+	void *data = size > 0 && size <= max ? malloc((size_t)size) : NULL;
 	bool whole = data && sceIoRead(fd, data, (SceSize)size) == size;
 	sceIoClose(fd);
 	ScePvfError err = 0;
 	ScePvfFontId font = whole ? scePvfOpenUserMemory(pvf_lib, data, (ScePvfU32)size, &err) : NULL;
 	if (!font || err) {
+		if (font)
+			scePvfClose(font);
 		free(data);
 		return NULL;
 	}
-	return font; // the font reads from data for as long as the app runs
+	if (data_out)
+		*data_out = data;
+	return font; // the font reads from data for as long as it is open
+}
+
+static ScePvfFontId open_font(const char *path) {
+	return open_font_data(path, 16 * 1024 * 1024, NULL);
 }
 
 // The system's own Latin font, for when the VPK's can't be opened.
@@ -127,7 +143,7 @@ bool gfx_init(void) {
 	sceSysmoduleLoadModule(SCE_SYSMODULE_PGF); // the font library, libpvf
 	ScePvfInitRec rec;
 	memset(&rec, 0, sizeof(rec));
-	rec.maxNumFonts = 4;
+	rec.maxNumFonts = 3 + GFX_PREVIEWS;
 	rec.allocFunc = pvf_alloc;
 	rec.reallocFunc = pvf_realloc;
 	rec.freeFunc = pvf_free;
@@ -143,6 +159,7 @@ bool gfx_init(void) {
 	if (!fonts[FONT_TITLE])
 		fonts[FONT_TITLE] = fonts[FONT_TEXT];
 	pvf_font = fonts[FONT_TEXT];
+	pvf_font_index = FONT_TEXT;
 	return true;
 }
 
@@ -150,8 +167,62 @@ bool gfx_has_font(void) {
 	return pvf_font != NULL;
 }
 
+// Which of the fonts a letter kept was drawn in: the title font is the text
+// font when Righteous couldn't be opened.
 void gfx_font(GfxFont font) {
 	pvf_font = fonts[font];
+	pvf_font_index = font == FONT_TITLE && fonts[FONT_TITLE] == fonts[FONT_TEXT] ? FONT_TEXT : font;
+}
+
+static void glyphs_forget(int font);
+
+int gfx_preview_open(const char *path, int max) {
+	static char failed[8][128]; // the last ones that wouldn't open: not read again on every redraw
+	static int failed_next;
+	if (!pvf_lib || !path || !path[0])
+		return -1;
+	int free_slot = -1, oldest = 0;
+	for (int i = 0; i < GFX_PREVIEWS; i++) {
+		if (previews[i].font && !strcmp(previews[i].path, path)) {
+			previews[i].used = ++preview_clock;
+			return i;
+		}
+		if (!previews[i].font && free_slot < 0)
+			free_slot = i;
+		if (previews[i].used < previews[oldest].used)
+			oldest = i;
+	}
+	for (int i = 0; i < 8; i++)
+		if (!strcmp(failed[i], path))
+			return -1;
+	void *data = NULL;
+	ScePvfFontId font = open_font_data(path, max, &data);
+	if (!font) {
+		strncpy(failed[failed_next], path, sizeof(failed[0]) - 1);
+		failed_next = (failed_next + 1) % 8;
+		return -1;
+	}
+	int slot = free_slot >= 0 ? free_slot : oldest;
+	if (previews[slot].font) { // the one used longest ago makes room
+		glyphs_forget(2 + slot);
+		scePvfClose(previews[slot].font);
+		free(previews[slot].data);
+	}
+	previews[slot].font = font;
+	previews[slot].data = data;
+	strncpy(previews[slot].path, path, sizeof(previews[slot].path) - 1);
+	previews[slot].path[sizeof(previews[slot].path) - 1] = '\0';
+	previews[slot].used = ++preview_clock;
+	return slot;
+}
+
+void gfx_font_preview(int handle) {
+	if (handle < 0 || handle >= GFX_PREVIEWS || !previews[handle].font) {
+		gfx_font(FONT_TEXT);
+		return;
+	}
+	pvf_font = previews[handle].font;
+	pvf_font_index = 2 + handle;
 }
 
 const LiquidLayers *gfx_layers(void) {
@@ -250,6 +321,12 @@ void gfx_panel(int x, int y, int w, int h, int radius, uint32_t rgb, int alpha) 
 		}
 }
 
+void gfx_rect(int x, int y, int w, int h, uint32_t rgb, int alpha) {
+	for (int j = y < 0 ? 0 : y; j < y + h && j < SCREEN_H; j++)
+		for (int i = x < 0 ? 0 : x; i < x + w && i < SCREEN_W; i++)
+			over_px(j * SCREEN_W + i, rgb, alpha);
+}
+
 void gfx_image(int x, int y, int w, int h, int radius, const uint8_t *rgb) {
 	float cx = (float)x + (float)w * 0.5f, cy = (float)y + (float)h * 0.5f;
 	for (int j = 0; j < h; j++) {
@@ -307,11 +384,39 @@ typedef struct {
 static Glyph glyphs[GLYPHS];
 static int glyph_count;
 
+static unsigned glyph_slot(unsigned key_size, unsigned font, unsigned ch) {
+	return (ch * 31u + key_size * 131u + font * 7919u) % GLYPHS;
+}
+
+// Drops the letters kept of a font that is being closed. The rest are put
+// back in the table, so none is left behind a gap its search would stop at.
+static void glyphs_forget(int font) {
+	static Glyph keep[GLYPHS];
+	int kept = 0;
+	for (int i = 0; i < GLYPHS; i++) {
+		Glyph *g = &glyphs[i];
+		if (!g->key_size)
+			continue;
+		if (g->key_font == font)
+			free(g->bits);
+		else
+			keep[kept++] = *g;
+	}
+	memset(glyphs, 0, sizeof(glyphs));
+	glyph_count = kept;
+	for (int k = 0; k < kept; k++) {
+		unsigned slot = glyph_slot(keep[k].key_size, keep[k].key_font, keep[k].key_char);
+		while (glyphs[slot].key_size)
+			slot = (slot + 1) % GLYPHS;
+		glyphs[slot] = keep[k];
+	}
+}
+
 static const Glyph *glyph_get(float size, unsigned char ch) {
 	static Glyph scratch; // for when the table is full: drawn afresh each time, as before
-	int font = pvf_font == fonts[FONT_TITLE] && fonts[FONT_TITLE] != fonts[FONT_TEXT] ? 1 : 0;
+	int font = pvf_font_index;
 	unsigned key_size = (unsigned)(size * 4.0f + 0.5f);
-	unsigned slot = (ch * 31u + key_size * 131u + (unsigned)font * 7919u) % GLYPHS;
+	unsigned slot = glyph_slot(key_size, (unsigned)font, ch);
 	Glyph *g = NULL;
 	for (int tries = 0; tries < GLYPHS; tries++, slot = (slot + 1) % GLYPHS) {
 		g = &glyphs[slot];

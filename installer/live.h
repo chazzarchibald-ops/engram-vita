@@ -28,7 +28,12 @@ typedef struct {
 	const char *repo;                 // "owner/name"
 	const char *shots;                // the folder of its repository its screenshots are in
 	const char *asset[RELEASE_FILES]; // the release files to give sizes of, or NULL (see lookup_asset)
+	const char *bubble_vpk;           // the release file its bubble is taken from (its sce_sys/icon0.png), or NULL
 } LiveSource;
+
+// The sizes a bubble is kept at, across (its emblem's): bubbles/<project>_<size>.rgb,
+// with bubbles/<project>.sha the SHA-256 of the VPK they were taken from.
+#define LIVE_BUBBLE_SIZES {48, 34}
 
 typedef enum { LIVE_NOT_ASKED, LIVE_LOOKING, LIVE_FOUND, LIVE_FAILED } LiveState;
 
@@ -54,5 +59,10 @@ int live_generation(void);
 // One of a project's photos: PHOTO_W x PHOTO_H pixels of red, green and blue,
 // malloc'd. NULL if there is no such photo.
 uint8_t *live_photo(int project, int index);
+// A project's bubble as GitHub has it now (or had it last time): size x size
+// pixels of red, green and blue, malloc'd. NULL if none has been fetched.
+uint8_t *live_bubble(int project, int size);
+// A number that changes whenever a bubble does.
+int live_bubble_generation(void);
 
 #endif

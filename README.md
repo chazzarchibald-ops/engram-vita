@@ -2,7 +2,7 @@
 
 ![A PS Vita home screen on a custom theme, its icons laid out in 3D by Engram's Icon Placement](screenshots/home-screen.png)
 
-Engram is a set of tweaks for the PS Vita's home screen, set in **Settings → System → Engram**. Its settings are grouped by category. There are two, **Live Area** and **Fonts**.
+Engram is a set of tweaks for the PS Vita's home screen, lock screen and quick menu, set in **Settings → System → Engram**. Its settings are grouped by category: **Live Area**, **Lock Screen**, **Quick Menu** and **System**, which holds **Loading Animations** and **Fonts**. It runs on retail firmware **3.60** and **3.65** with taiHEN (HENkaku Ensō).
 
 **Live Area** has four tweaks:
 
@@ -11,9 +11,17 @@ Engram is a set of tweaks for the PS Vita's home screen, set in **Settings → S
 - **Icon Placement**, 3D layouts for the icons in place of the Vita's grid: an open book, a sphere like the Apple Watch's app grid, or the inside of a sphere.
 - **App Page Animation**, the scroll animations for the apps' LiveArea pages, as you swipe left and right between them.
 
-**Fonts** changes the system's font with fonts of your own: one for the whole Live Area, separate ones for the lock screen, the status bar and notifications, the boot warning and the quick menu if you like, and one for each of 17 system apps.
+**Lock Screen** has:
 
-Engram will grow with future updates: more ways to change the home screen's animations, lock screen customizations, and more. New categories will sit next to Live Area and Fonts.
+- **Engram Music Player**, a coverflow of your songs' covers on the lock screen while the Music app plays: swipe to change song, with play, previous and next buttons and a seek bar. It keeps playing with the screen off, colours itself (or the whole lock screen) from the cover like ColorFlow for iOS, and can glow with the beat (Music Pulse).
+- **Visualizer**, a recreation of Mitsuha Forever for iOS: Wave, Bar, Line, Dot or Siri, on the lock screen's background or in the player.
+- **Fluid**, coloured smoke that swirls behind the clock as you drag your finger, like Fluid Widget and SmokeBoard for iOS, and can react to the music.
+
+**Quick Menu** puts the playing song's cover in the quick menu, and can colour the quick menu from it.
+
+**System** has **Loading Animations**, eight animations in place of the system's ring of balls, at boot, in LiveArea, in "Please wait" boxes and in the system apps, and **Fonts**, which changes the system's font with fonts of your own: one for the whole Live Area, separate ones for the lock screen, the status bar and notifications, the boot warning, the quick menu and the on-screen keyboard's keys if you like, and one for each of 17 system apps.
+
+Some of these need Engram's kernel plugin, `engram_kernel.skprx`: music with the screen off, the covers, Music Pulse, Fluid's React to Music and the keyboard's font. The installer puts it in with Engram.
 
 | App Page Animation | Icon Placement in a folder |
 |---|---|
@@ -26,17 +34,64 @@ Engram will grow with future updates: more ways to change the home screen's anim
 ```text
 Settings > System > Engram
   Engram                switch: on unless the failsafe (or you) turned Engram off
+  Logging               switch
   Live Area
     Scroll Animations   switch, Effects, Randomize, Fade Out, Intensity, 3D Icon Tilt
     Motion Depth        switch, Style, Strength
     Icon Placement      Layout, Strength, Folders, Folder Layout, Folder Strength
     App Page Animation  switch, Effect, Fade Out, Fade In, Intensity
-  Fonts
-    Live Area, Lock Screen, Status Bar & Notifications, Boot Warning, Quick Menu
-    Apps                a font for each of 17 system apps
-    About Fonts
+  Lock Screen
+    Engram Music Player Coverflow Music Player, Show When Paused, Keep Playing When Screen Off,
+                        Color Flow, Transparent Background, Music Pulse, Pulse Source,
+                        Cache Cover Images
+      Visualizer        Visualizer, Hide When Silent, Style, Siri Position, Number of Points,
+                        Bar Spacing, Bar Corner Radius, Line Thickness, Color, Custom Color,
+                        Opacity, Water Level, Gain
+      Clear Cover Cache
+    Fluid               switch, Grid Size, Colors, Changing Colors, Idle Puffs, Fade, Frame Rate,
+                        React to Music, While a Game Runs
+  Quick Menu            Cover Art, Color Flow, Transparent Background
+  System
+    Loading Animations  switch, Animation, Speed
+    Fonts
+      Live Area, Lock Screen, Status Bar & Notifications, Boot Warning, Quick Menu, Keyboard & Keypad
+      Apps              a font for each of 17 system apps
+      About Fonts
   Credits
 ```
+
+## What's new in 2.0
+
+2.0 is a **pre-release** for now. Everything since 1.6:
+
+**New**
+
+- **Engram Music Player** on the lock screen: a coverflow of your songs while the Music app plays. Swipe the covers to change song, or use the play, previous and next buttons and the seek bar. Show When Paused, Keep Playing When Screen Off (the power button turns the screen off instead of sleeping while music plays), Color Flow (the player, or the whole lock screen, coloured from the cover, like ColorFlow for iOS) with a Transparent Background, Music Pulse (an outline that glows with the bass, loudness or frequency), and a cover cache.
+- **Visualizer**, a recreation of Mitsuha Forever for iOS: Wave, Bar, Line, Dot or Siri, behind the lock screen or in the player, coloured from the cover, Siri's colours or one of your choice.
+- **Fluid**: smoke behind the lock screen's clock that swirls as you drag your finger, like Fluid Widget and SmokeBoard for iOS, up to HD 384 x 216, in Rainbow, Ocean, Ember or Smoke. It can burst with the beat of the music (React to Music) and keep going while a game runs. See [Fluid](#fluid).
+- **Quick Menu:** the playing song's cover in the quick menu, and Color Flow for the whole quick menu.
+- **Loading Animations:** Orbit, Comet, Bounce, Ripple, Atom, Equalizer, Flip or Grid in place of the system's loading ring, at boot, in LiveArea, in "Please wait" boxes and in the system apps.
+- **Keyboard & Keypad font:** the on-screen keyboard's and the number keypad's keys in a font of your own, everywhere.
+- **Fan**, **Page Slide Up** and **Page Slide Down**, three new Scroll Animations, from Cylinder's EmotionUI and from Barrel for iOS.
+- **Engram's kernel plugin**, `engram_kernel.skprx`, which the music features and the keyboard's font need. The installer puts it in under `*KERNEL`, and takes it out on Uninstall.
+- **Officially supported on retail 3.60**, as well as 3.65, thanks to Alan Poulain ([#5](https://github.com/chazzarchibald-ops/engram-vita/pull/5)).
+- **Credits** in Settings have a row for each credit.
+- **In the installer:** **Download fonts** (every family on Google Fonts, with search, sorting, filters and an A to Z rail), **View QR** in My other projects (a page's address as a QR code for your phone), a new bubble and LiveArea, and its version is now 2.0, the same as Engram's.
+
+**Changed**
+
+- The Visualizer's Water Level defaults to 30% and its Gain to 25%.
+- My other projects shows Tweaks/Plugins by its new name, **Tweaks Reborn**, with its new bubble.
+
+**Fixes**
+
+- **The installer couldn't reach GitHub** ("Couldn't check that api.github.com is who it says"): GitHub stopped taking the ciphers the Vita's own HTTPS offers. The installer now does its own HTTPS with curl on Mbed TLS, so Check for a new version, My other projects and Download fonts work again.
+- **Without `engram_kernel.skprx`, 2.0's test builds crashed SceShell at boot** (seen on 3.60). Engram now calls the kernel plugin only when it's loaded.
+- **HENkaku Settings failed with C2-7976-9** after opening Engram's page.
+- **The lock screen's coverflow** sometimes didn't change song on a swipe, or went back two, and put songs starting with a digit in the wrong place.
+- Two threads writing to the log at once no longer mix their lines.
+
+The [changelog](CHANGELOG.md) has the same list with more of the detail.
 
 ## What's new in 1.6
 
@@ -103,17 +158,22 @@ Some of these may fix problems people saw on 1.0:
 ## Credits
 
 - **Engram** by badmanwazzy37.
-- **Cylinder** for iOS: Reed Weichler ([rweichler](https://github.com/rweichler/cylinder)).
-- **ShadowBoard** for iOS, the idea behind Motion Depth.
+- **Cylinder** for iOS: Reed Weichler ([rweichler](https://github.com/rweichler/cylinder)), and **Barrel** for iOS by Aaron Ash, which Page Slide Up and Down come from.
+- **ShadowBoard** for iOS by Phillip Tennen, the idea behind Motion Depth.
+- **Mitsuha Forever** for iOS by Ryan Nair, ConorTheDev and Nepeta, which the Visualizer recreates.
+- **ColorFlow** for iOS by David Goldman, which Color Flow recreates.
+- **Alan Poulain** ([alanpoulain](https://github.com/alanpoulain)), for porting Engram to firmware 3.60, finding functions, and testing on 3.60.
+- **Fluid Widget** (Ryu) and **SmokeBoard** for iOS, which Fluid is a faithful recreation of; its simulation follows Pavel Dobryakov's [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation) (MIT), after Jos Stam's Stable Fluids.
 - The Settings page follows the recipe of HENkaku's settings and [Turbo Storage](https://github.com/juanjsebgarcia/vita-turbo-storage) (MIT).
+- The installer's HTTPS is [curl](https://curl.se/) (curl license) on [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) (Apache-2.0), and its View QR codes are made by Project Nayuki's [QR Code generator library](https://github.com/nayuki/QR-Code-generator) (MIT).
 
 The same credits appear at the bottom of the Engram page in Settings, as the small description text of a Credits row.
 
-Retail firmware 3.60 and 3.65 only, because it checks SceShell's module NID.
+Retail firmware 3.60 and 3.65 only, because it checks SceShell's module NID. 3.60 support is thanks to Alan Poulain (alanpoulain), who ported Engram to it, found the functions and tested it there.
 
 ## License
 
-Engram and its installer are [MIT](LICENSE) licensed. The two fonts the installer carries, Poppins and Righteous, are under the SIL Open Font License: their licence texts are beside them in `installer/font`, and in the VPK.
+Engram and its installer are [MIT](LICENSE) licensed. The two fonts the installer carries, Poppins and Righteous, are under the SIL Open Font License: their licence texts are beside them in `installer/font`, and in the VPK. curl (curl license), Mbed TLS (used under Apache-2.0) and Project Nayuki's QR Code generator (MIT), which the installer is built with, have theirs in `installer/licenses`, and in the VPK.
 
 ## Scroll Animations
 
@@ -132,6 +192,9 @@ The Vita's home screen scrolls vertically, so each effect is Cylinder's idea tur
 | Cube (Inside) | Pages are the walls of a turning cube, seen from inside |
 | Hinge | The page swings away on its top or bottom edge |
 | Card Flip | The page flips over like a card to show the next one |
+| Fan | The page turns and swings out to the side like a fan's blade (Cylinder's EmotionUI, by ViktorX11) |
+| Page Slide Up | The pages are a deck of cards: the page you leave slides up off the deck, and the next lies still underneath (Barrel) |
+| Page Slide Down | The pages are a deck of cards: the next page slides up onto the deck, over the one you were on (Barrel) |
 | Blinds | Each icon flips in place like a slat of a blind |
 | Spin | Every icon turns one full circle per page |
 | Shrink | Icons shrink to nothing as their page leaves |
@@ -228,6 +291,37 @@ How it works:
 - **The effects are the scroll ones, turned on their side:** run with the page's length along the swipe (960) and across it (512), then the axes are swapped, so a turn about the horizontal axis becomes one about the vertical.
 - Each page goes back exactly as it was when the strip settles. A page SceShell is animating (opening, or peeling off) is left to it.
 
+## Fluid
+
+Colored smoke that swirls as you drag your finger behind the lock screen's clock, like Fluid Widget and SmokeBoard on iOS. The touch still goes through: the lock screen works as usual while the smoke follows your finger. It's on the lock screen only, and it rests while a game or app is running.
+
+| Setting | Where | Default | What it does |
+|---|---|---|---|
+| Fluid | Lock Screen > Fluid | Off | Smoke on the lock screen, behind the clock |
+| Grid Size | Lock Screen > Fluid | 64 x 36 | How fine the smoke is: 48 x 27, 64 x 36, 96 x 54, 128 x 72, HD 160 x 90, HD 192 x 108, HD 256 x 144, HD 320 x 180 or HD 384 x 216. The HD sizes are a 64 x 36 flow carrying the colour on the finer grid, worked out on three cores. If one is too big for the memory there is, Engram takes the next one down that fits |
+| Colors | Lock Screen > Fluid | Rainbow | Rainbow, Ocean (blues and greens), Ember (reds and oranges) or Smoke (white) |
+| Changing Colors | Lock Screen > Fluid | On | The color moves on as you drag, so the trail keeps its old colors and new ones come in behind your finger, like SmokeBoard Pro. Off, each drag is one color |
+| Idle Puffs | Lock Screen > Fluid | On | A puff of color drifts in now and then while you're not touching the screen |
+| Frame Rate | Lock Screen > Fluid | 30 fps | How often the smoke moves on: 30 or 60 times a second. Each new picture makes SceShell draw the screen again |
+| Fade | Lock Screen > Fluid | Medium | How long the smoke lasts: Short, Medium or Long |
+
+How it works:
+
+- **Stable fluids on the CPU**, on a thread of its own (`EngramFluid`, low priority, on core 1): each frame the velocity is swirled up (vorticity), carried along itself, made free of divergence (Jacobi passes), then the dye is carried along and fades. The dye is drawn into a small RGBA texture on a full-screen plane, stretched to 960 x 544, which smooths it.
+- **Touch is read, not taken:** Engram peeks at the front touch panel (`sceTouchPeek`), and the plane has its touch events switched off, so SceShell gets every touch as before.
+- **Only while the lock screen shows:** the simulation is made when it comes up and its memory goes back the frame the lock screen goes. The home screen makes its wave and its bubbles' glass again as it comes back, and in the seventh test build, which gave the memory back half a second later, they were gone till a reboot. The Live Area had a Fluid of its own until the sixth test build; it was taken out, with its settings, so the home screen is as it was before Fluid.
+- **It rests while a game or app runs,** so their cores and memory are left alone. Engram's music thread looks at the running-app list once a second: any title but the system's own (`NPXS...`) that comes to the front is remembered, and asked after by its id till its process has gone, as the Music app is (the list only holds the app in front, and nothing on the lock screen). The log says when one starts and closes.
+- **The memory is Engram's own** (`EngramFluid` blocks), not Paf's heap when it can be helped, as SceShell needs Paf's heap for things like the Music app's covers and songs. It comes in 8 pieces, each a block of Engram's own if SceShell could still have a 256 KB block after it, else from Paf's heap as long as Paf's heap still has 1 MB after, in 64 KB pieces; otherwise the next size down is used. (Until the eighth test build the 1 MB had to be one piece: after Music was quit, with its Live Area and Settings' loaded, there was no such piece, and Fluid gave up even at 48 x 27.) The seventh test build took every block SceShell could spare (420 KB) and 981 KB of Paf's heap for HD 384 x 216, and the home screen lost its wave and its bubbles' glass, and Engram's helper threads couldn't be made, so it ran on one core. The threads are now made before the memory is taken.
+- **The colour is 32 bits a cell:** 10 bits each of red, green and blue, rounded up or down at random each step by how near it is, so faint smoke still fades smoothly. It was 16 bits a channel (6 bytes a cell) until the eighth test build, where HD 384 x 216 needed 1.4 MB and never fitted beside SceShell's reserve. - **No picture buffer of its own:** the picture for the texture is drawn, shared between the cores, into the colour set the step has just read, which nothing needs till the next step, and copied into the texture before that starts. Its own buffer (324 KB at HD 384 x 216) kept HD 384 x 216 from fitting once Music had been opened. HD 160 x 90 now needs about 200 KB, HD 192 x 108 about 250 KB, HD 256 x 144 about 380 KB, HD 320 x 180 about 540 KB and HD 384 x 216 about 740 KB. Colour above 4 (where the tone curve is already white) is cut to 4, so a spot drawn over and over starts to fade a little sooner.
+- **Waits for the Live Area at boot:** the Live Area loads behind the lock screen, and Fluid takes no memory till it has (the first loading animation SceShell started has stopped, or 30 s in); till then the lock screen shows as it would without smoke.
+- **Memory in the log:** the biggest memory block SceShell could have, and Paf's heap's biggest piece and how much of it there is in 64 KB pieces (up to 2 MB), go to the log at the first frame, once the Live Area has loaded, 30, 60 and 120 s in, as the home page shows and hides, with its icons in, before and after Fluid takes its memory, and 5 s after the lock screen goes.
+- **Two grids**, as Pavel's simulation has: the flow (velocity and pressure) on one, and the colour on one as fine or finer, carried along by the flow read in between its cells. The colour is what the eye sees, and a fine colour costs far less than a fine flow, which needs the pressure solve. The HD sizes keep the flow at 64 x 36. The colour is kept as 16-bit fixed point in two sets that take turns, so its step can be shared out by rows with no copies. The rows are taken 4 at a time by whichever thread is free: the simulation's own on core 1, a helper on core 2, and on the HD sizes a second helper on core 0, SceShell's UI core, at the lowest priority, so it only gets the time the UI leaves (core 3 is the system's). A helper only joins a step that's still open, so the simulation never waits for one the UI held up. The log gives each core's share of the rows.
+- **Speed:** in the fifth test build HD 384 x 216 took 28 to 38 ms a step on three cores, about 250 CPU cycles for each colour cell, and lagged. Most of it was three integer divisions per pixel (the Cortex-A9 has no divide instruction, so each is a library call) and reading the flow afresh for every cell. Now the divisions are a table of reciprocals, the flow is blended between its two rows once per colour row, and each column's place in the flow comes from a table. The colour's step also starts on the helpers with a copy of the flow, while core 1 steps the flow beside them and then joins in (the colour moves with the flow of one step before, which can't be seen). The seventh test build took about 19 ms a step at HD 384 x 216, 60 fps.
+- **The texture** has to fit in one of Paf's texture pools. The default pool (256 KB) is too small for HD 320 x 180 and HD 384 x 216 (230 and 330 KB; copy `0x80AF2200`, the error the music player's covers get when it's full), so those go to `ScePafTextSurfaceCache`, where the fifth and sixth test builds' textures went with nothing seen wrong. No other pool is used: the sixth test build put a 320 x 180 texture in What's New's pool, and the Live Area's wave was gone after (one of two suspects, with the Live Area's plane, which is gone too). If neither has room, the next size down is used.
+- **Depth:** Paf depth-tests what it draws (see the Shadows notes above), so the plane's draw object's depth mode (`graph::DrawStyle::depth`) is set to 0, off.
+- **Static memory:** Engram's `.data` and `.bss` have to end before 0x24000 into its data segment. The sixth test build's 3 KB of speed tables took them past it, and SceShell crashed on its first frame on every boot (Engram's crash guard then turned Engram off). The tables now live in the simulation's own memory.
+- `log.txt` gets the time a step takes every 15 seconds.
+
 ## Fonts
 
 Put your fonts in `ur0:data/engram/fonts` (`.ttf`, `.otf` or `.pvf`, up to 40). Every list in Fonts shows the fonts it finds there, by file name.
@@ -270,6 +364,7 @@ Settings are saved to `ur0:data/engram/config.txt`, and the home screen picks up
 
 - **Install or update Engram** copies the plugin to `ur0:tai` and adds its lines to taiHEN's `config.txt` (steps 1 and 2 of [Install](#install)), keeping a copy of the config from before.
 - **Add the fonts** is a switch. With it on, installing also puts Poppins and Righteous, the app's own fonts, in Engram's fonts folder, to choose in its Font settings.
+- **Download fonts** has every font family on [Google Fonts](https://fonts.google.com), about 1,960 of them, laid out the way its website shows them: a search box (by name or designer, typed on an on-screen keyboard), chips to sort by popular, trending, newest or name and to filter by category and language, and a card for each family with a sample in its own letters (a sentence, its name, the alphabet, numbers or your own text). A family's page has more of it in its letters, its designer, styles, the languages it has letters for and its size, and **Download to Engram** puts it in Engram's fonts folder, `ur0:data/engram/fonts`, to choose in its Font settings; Square twice deletes it from there. The home and lock screens take fonts up to 1 MB, so the Japanese, Korean and Chinese ones (several MB) are for apps and the keyboard. The list is the one Google's website loads, asked for each time the app runs and kept in `ux0:data/engram_installer`, with the previews, so it shows at once and with no network.
 - **Check for a new version** asks GitHub for the latest release. If there is a newer one, it downloads that release's installer, checks it against the SHA-256 GitHub lists, and has the Vita install it over the one running.
 - **Uninstall Engram** takes the plugin and its lines out. Your settings and fonts stay.
 - **My other projects** shows the author's other plugins and apps for the Vita, each with photos and what it does. **Download** lists a project's releases with their notes, and installs the newest one through the Vita's own installer; an older release can be read about and opened on GitHub. A plugin's install is its own installer app, which then puts the plugin in and keeps it up to date. Everything downloaded is checked against the SHA-256 GitHub lists for it.
@@ -280,7 +375,7 @@ Enter and back are the Vita's own: O and X on a Japanese console, X and O elsewh
 
 ## Install
 
-**With the installer:** install `engram_installer.vpk` with VitaShell, open **Engram Installer**, choose **Install or update Engram**, then restart the Vita. It does steps 1 and 2 below for you and keeps a copy of your `config.txt` from before (`config.txt.engram-installer-old`, beside it). Its **Check for a new version** asks GitHub for the latest release and can download it and update itself; choose Install or update Engram again afterwards. **Uninstall Engram** takes the plugin and its lines out, and leaves your settings and fonts in `ur0:data/engram`.
+**With the installer:** install `engram_installer.vpk` with VitaShell, open **Engram Installer**, choose **Install or update Engram**, then restart the Vita. It does steps 1 and 2 below for you, puts in the kernel plugin (step 4) too, and keeps a copy of your `config.txt` from before (`config.txt.engram-installer-old`, beside it). Its **Check for a new version** asks GitHub for the latest release and can download it and update itself; choose Install or update Engram again afterwards. **Uninstall Engram** takes both plugins and their lines out, and leaves your settings and fonts in `ur0:data/engram`.
 
 **By hand:**
 
@@ -328,8 +423,15 @@ Enter and back are the Vita's own: O and X on a Japanese console, X and O elsewh
    | Parental Controls | NPXS10094 |
 
    Camera runs as Photos (NPXS10004), so a Photos font loads Engram into Camera too. Settings (NPXS10015 and NPXS10016) has its line from step 2, and Engram leaves it alone. Engram never lists itself under Panoramic Camera (NPXS10095): it won't open with Engram loaded.
-4. For Fonts, put your fonts in `ur0:data/engram/fonts`. Engram makes the folder the first time it runs.
-5. Reboot.
+
+4. Copy `engram_kernel.skprx` to `ur0:tai/engram_kernel.skprx` and add it under `*KERNEL` (at the top of `config.txt`):
+   ```text
+   *KERNEL
+   ur0:tai/engram_kernel.skprx
+   ```
+   It keeps music playing with the screen off, and brings the covers, the visualizer and the keyboard's keys. Engram works without it, without those. Kernel plugins load only at boot.
+5. For Fonts, put your fonts in `ur0:data/engram/fonts`. Engram makes the folder the first time it runs.
+6. Reboot.
 
 If `shelltheme` is also in `*main`, its page covers the native home screen, so you won't see Engram. Test Engram with shelltheme off: create `ur0:data/shelltheme/disabled`, or remove its line.
 
@@ -343,7 +445,7 @@ If `shelltheme` is also in `*main`, its page covers the native home screen, so y
 - **A font is marked "(too big)":** it's over 1 MB, more than the home screen can take. Use a smaller font for the Live Area and the places. It still works for apps.
 - **An app's font doesn't change:** close and reopen the app. If it still doesn't, look for `tai config` lines in the log: they say what Engram changed in `config.txt`, or why it couldn't. Lines written by an earlier Engram, or by hand, get tidied up the next time you change a font.
 - **`config.txt` looks wrong after a font change:** the copy from before the change is `config.txt.engram-old` beside it, and the one from before Engram ever changed it is `ur0:data/engram/tai_config_original.txt`. Copy either back over `config.txt` with VitaShell, then reboot.
-- **Anything else:** open an issue with your firmware version, your `config.txt`, and `ur0:data/engram/log.txt` attached.
+- **Anything else:** open an issue with your firmware version, your `config.txt`, and `ur0:data/engram/log.txt` attached (and `kernel_log.txt` beside it, for the music, screen-off and keyboard features).
 
 ## Safety and diagnostics
 
@@ -356,7 +458,7 @@ If `shelltheme` is also in `*main`, its page covers the native home screen, so y
 - With the pages and the Vita both still and Icon Placement off, Engram changes nothing. It only touches bubbles on pages that are mid-scroll, remembers how each one looked first, and puts every one back exactly when its page settles. If SceShell moves a bubble itself mid-scroll (folders, recreated bubbles), Engram takes SceShell's value as the new resting state instead of fighting it.
 - Every Settings hook is an import hook that passes through anything that isn't Engram's. If something doesn't match, the page simply doesn't appear.
 
-Log: `ur0:data/engram/log.txt`.
+Log: `ur0:data/engram/log.txt`, and the kernel plugin's `ur0:data/engram/kernel_log.txt`. Both are written only while the Logging switch is on.
 
 ## How it works
 
@@ -384,7 +486,16 @@ cmake --build build
 
 The plugin is `build/engram.suprx`.
 
-The installer is in `installer/`, and bundles the plugin you just built:
+The kernel plugin is in `kernel/` (no Paf headers needed). Leave the build type unset: its CMake file sets `-O2` and turns off VFP and NEON, which kernel code mustn't use.
+
+```sh
+cmake -S kernel -B kernel/build -G Ninja
+cmake --build kernel/build
+```
+
+That makes `kernel/build/engram_kernel.skprx`.
+
+The installer is in `installer/`, and bundles the two plugins you just built:
 
 ```sh
 cmake -S installer -B installer/build -G Ninja

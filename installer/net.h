@@ -1,7 +1,8 @@
-// HTTPS with the Vita's own libraries (SceHttp, SceSsl), for asking GitHub
-// about new versions. The server's certificate is always checked, against the
-// Vita's authorities and the ones in ca_certs.h; a server that fails the check
-// gets no request and nothing it sends is read.
+// HTTPS with curl on mbedTLS (the Vita's own SceHttp offers ciphers GitHub no
+// longer takes), for asking GitHub about new versions and Google Fonts for
+// fonts. The server's certificate is always checked, against the authorities
+// in ca_certs.h only; a server that fails the check gets no request and
+// nothing it sends is read.
 #ifndef NET_H
 #define NET_H
 
@@ -25,5 +26,9 @@ char *net_get(const char *url, const char *accept, int max, int *len, void (*pro
 // answer isn't a whole 200 of at most max bytes.
 bool net_get_file(const char *url, const char *path, unsigned max, int *len, char digest[65],
                   bool (*progress)(int got, int total), char *why, int why_size);
+
+// The reason the last request failed, or "" if none has: for showing where a
+// failure is otherwise quiet (a project's photos, say).
+const char *net_last_error(void);
 
 #endif

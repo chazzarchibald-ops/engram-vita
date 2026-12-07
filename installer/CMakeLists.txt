@@ -13,12 +13,18 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "Engram Installer")
 set(VITA_TITLEID "ENGR00001")
-set(VITA_VERSION "01.00")
+set(VITA_VERSION "02.00")
 
 # The engram.suprx the VPK carries: Engram's own build, next door.
 set(ENGRAM_SUPRX "${CMAKE_CURRENT_SOURCE_DIR}/../build/engram.suprx" CACHE FILEPATH "engram.suprx to bundle")
 if(NOT EXISTS "${ENGRAM_SUPRX}")
   message(FATAL_ERROR "No engram.suprx at ${ENGRAM_SUPRX}: build Engram first, or pass -DENGRAM_SUPRX=<path>")
+endif()
+
+# And its kernel plugin, which Engram 2.0 calls from SceShell's start.
+set(ENGRAM_KERNEL "${CMAKE_CURRENT_SOURCE_DIR}/../kernel/build/engram_kernel.skprx" CACHE FILEPATH "engram_kernel.skprx to bundle")
+if(NOT EXISTS "${ENGRAM_KERNEL}")
+  message(FATAL_ERROR "No engram_kernel.skprx at ${ENGRAM_KERNEL}: build kernel/ first, or pass -DENGRAM_KERNEL=<path>")
 endif()
 
 # The Engram version this installer carries: what "Check for a new version"
@@ -39,18 +45,22 @@ if(UPDATE_TEST_TAG AND UPDATE_TEST_HAVE)
   set(ENGRAM_VERSION "${UPDATE_TEST_HAVE}")
 endif()
 
-add_executable(engram_installer main.c gfx.c liquid.c files.c net.c json.c sha256.c sha1.c headbin.c package.c unzip.c
-               update.c projects.c lookup.c png.c live.c)
+add_executable(engram_installer main.c gfx.c liquid.c files.c net.c json.c sha256.c sha1.c headbin.c package.c unzip.c gfonts.c gcatalog.c fontbrowser.c tap.c
+               update.c projects.c lookup.c png.c live.c qrcodegen/qrcodegen.c)
 target_compile_definitions(engram_installer PRIVATE ENGRAM_VERSION="${ENGRAM_VERSION}")
 if(UPDATE_TEST_TAG)
   target_compile_definitions(engram_installer PRIVATE UPDATE_TEST_TAG="${UPDATE_TEST_TAG}")
 endif()
 # -O3: the liquid is drawn on the CPU.
 target_compile_options(engram_installer PRIVATE -O3 -Wall)
+# live.c at -O2: at -O3 vita-elf-create crashed on the result in the Tweaks Reborn installer, a fork of
+# this one, once it fetched bubbles. It only talks to GitHub.
+set_source_files_properties(live.c PROPERTIES COMPILE_OPTIONS "-O2")
 target_link_libraries(engram_installer
   SceDisplay_stub
   SceCtrl_stub
   SceSysmodule_stub
+  SceTouch_stub
   ScePower_stub
   ScePvf_stub
   SceIofilemgr_stub
@@ -59,11 +69,20 @@ target_link_libraries(engram_installer
   SceKernelThreadMgr_stub
   SceAppMgr_stub
   SceAppUtil_stub
+  ScePromoterUtil_stub
+  # HTTPS: curl on mbedTLS (vdpm install mbedtls curl-mbedtls)
+  curl
+  mbedtls
+  mbedx509
+  mbedcrypto
+  pthread
+  zstd
+  z
+  SceRtc_stub
+  SceKernelModulemgr_stub
+  SceProcessmgr_stub
   SceNet_stub
   SceNetCtl_stub
-  SceHttp_stub
-  SceSsl_stub
-  ScePromoterUtil_stub
   m
 )
 
@@ -84,6 +103,7 @@ vita_create_vpk(engram_installer.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
   FILE ${ENGRAM_SUPRX} engram.suprx
+  FILE ${ENGRAM_KERNEL} engram_kernel.skprx
   FILE ${UPDATER_SFO} updater/param.sfo
   # the other projects' own bubble pictures, for their emblems (make_photos.py makes them)
   FILE icons/tweaks_48.rgb icons/tweaks_48.rgb
@@ -95,6 +115,9 @@ vita_create_vpk(engram_installer.vpk ${VITA_TITLEID} eboot.bin
   FILE font/OFL-Poppins.txt font/OFL-Poppins.txt
   FILE font/Righteous-Regular.ttf font/Righteous-Regular.ttf
   FILE font/OFL-Righteous.txt font/OFL-Righteous.txt
+  FILE licenses/curl.txt licenses/curl.txt
+  FILE licenses/mbedtls.txt licenses/mbedtls.txt
+  FILE licenses/qrcodegen.txt licenses/qrcodegen.txt
   FILE sce_sys/icon0.png sce_sys/icon0.png
   FILE sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png

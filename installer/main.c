@@ -7,7 +7,8 @@
 // SDK. It writes to ur0:, so the VPK is built as unsafe homebrew.
 //
 // What it touches, and nothing else:
-// - ur0:tai/engram.suprx (copied from app0:engram.suprx in the VPK);
+// - ur0:tai/engram.suprx (copied from app0:engram.suprx in the VPK), and
+//   ur0:tai/engram_kernel.skprx, its kernel plugin, under *KERNEL;
 // - the config.txt taiHEN reads (ux0:tai/config.txt if it's there, otherwise
 //   ur0:tai/config.txt): Engram's line under *main, *NPXS10015 and *NPXS10016,
 //   straight after henkaku.suprx under the two Settings sections (with other
@@ -25,7 +26,7 @@
 // ux0:data/engram_installer.vpk and puts its files in place of this app's own
 // in ux0:app/ENGR00001. Nothing is sent but the request itself.
 // Uninstalling takes out every Engram line (and Engram's own comments) from
-// config.txt and deletes ur0:tai/engram.suprx. Engram's settings, fonts and
+// config.txt and deletes ur0:tai/engram.suprx and engram_kernel.skprx. Engram's settings, fonts and
 // logs in ur0:data/engram stay.
 
 #include <psp2/appmgr.h>
@@ -48,10 +49,16 @@
 #include "files.h"
 #include "gfx.h"
 #include "live.h"
+#include "net.h"
+#include "qrcodegen/qrcodegen.h"
+#include "fontbrowser.h"
+#include "gcatalog.h"
 #include "projects.h"
+#include "tap.h"
+#include "ui.h"
 #include "update.h"
 
-#define INSTALLER_VERSION "1.0"
+#define INSTALLER_VERSION "2.0"
 #ifdef UPDATE_TEST_TAG
 #define VERSION_TEXT "Update test  -  Installer " INSTALLER_VERSION "  -  Engram " ENGRAM_VERSION
 #else
@@ -66,6 +73,12 @@ unsigned int _newlib_heap_size_user = 64 * 1024 * 1024;
 #define BUNDLED_PLUGIN "app0:engram.suprx"
 #define PLUGIN_PATH "ur0:tai/engram.suprx"
 #define PLUGIN_LINE "ur0:tai/engram.suprx"
+// The kernel plugin (music with the screen off, the covers, the visualizer,
+// the keyboard's keys). Engram 2.0 calls it as soon as SceShell starts, so it
+// goes in with Engram: without it, 2.0 crashed SceShell at boot (2026-12-07).
+#define BUNDLED_KERNEL "app0:engram_kernel.skprx"
+#define KERNEL_PATH "ur0:tai/engram_kernel.skprx"
+#define KERNEL_LINE "ur0:tai/engram_kernel.skprx"
 #define TAI_UX0 "ux0:tai/config.txt" // taiHEN reads this one if it's there,
 #define TAI_UR0 "ur0:tai/config.txt" // and this one otherwise
 #define DATA_DIR "ur0:data/engram"
@@ -75,13 +88,6 @@ unsigned int _newlib_heap_size_user = 64 * 1024 * 1024;
 #define PLUGIN_MAX (4 * 1024 * 1024)
 #define FONT_MAX (2 * 1024 * 1024)
 
-#define COLOR_TEXT RGB(0xEC, 0xEC, 0xF0)
-#define COLOR_DIM RGB(0xA8, 0xAE, 0xBE)
-#define COLOR_ACCENT RGB(0x7C, 0xC0, 0xFF)
-#define COLOR_GOOD RGB(0x76, 0xE0, 0x96)
-#define COLOR_BAD RGB(0xFF, 0x84, 0x84)
-#define COLOR_WARN RGB(0xF0, 0xC3, 0x6A)
-#define COLOR_PANEL RGB(10, 12, 20)
 
 // ---- enter and back ----
 // Which of O and X enters and which goes back is the system's setting: O
@@ -309,10 +315,19 @@ static bool ends_with_nocase(const char *s, const char *tail) {
 	return a >= b && strcasecmp(s + a - b, tail) == 0;
 }
 
-static bool is_engram_line(const char *line) {
+// A line loading the plugin whose file name is tail ("/engram.suprx").
+static bool is_plugin_line(const char *line, const char *tail) {
 	char t[512];
 	trimmed(line, t, sizeof(t));
-	return t[0] && t[0] != '#' && ends_with_nocase(t, "/engram.suprx");
+	return t[0] && t[0] != '#' && ends_with_nocase(t, tail);
+}
+
+static bool is_engram_line(const char *line) {
+	return is_plugin_line(line, "/engram.suprx");
+}
+
+static bool is_kernel_line(const char *line) {
+	return is_plugin_line(line, "/engram_kernel.skprx");
 }
 
 // Engram's own comments, from its Fonts > Apps config sync.
@@ -354,20 +369,24 @@ static int section_end(const Lines *ls, int header) {
 	return last + 1;
 }
 
-// Engram's line under a section: any earlier Engram line there taken out,
-// then the line after henkaku.suprx if after_henkaku and it's there, at the
-// end of the section otherwise. A missing section is added at the end.
-static bool put_in_section(Lines *ls, const char *name, bool after_henkaku) {
+// A plugin's line under a section: any earlier line for that plugin there
+// taken out (is_mine), then the line after henkaku.suprx if after_henkaku and
+// it's there, at the end of the section otherwise. A missing section is added
+// at the end, or for *KERNEL at the start, where taiHEN's own config has it.
+static bool put_line_in_section(Lines *ls, const char *name, const char *plugin_line, bool (*is_mine)(const char *),
+                                bool after_henkaku) {
 	int header = section_start(ls, name);
 	if (header < 0) {
-		if (ls->count && ls->line[ls->count - 1][0])
-			lines_insert(ls, ls->count, "");
 		char head[64];
 		snprintf(head, sizeof(head), "*%s", name);
-		return lines_insert(ls, ls->count, head) && lines_insert(ls, ls->count, PLUGIN_LINE);
+		if (strcasecmp(name, "KERNEL") == 0)
+			return lines_insert(ls, 0, head) && lines_insert(ls, 1, plugin_line) && lines_insert(ls, 2, "");
+		if (ls->count && ls->line[ls->count - 1][0])
+			lines_insert(ls, ls->count, "");
+		return lines_insert(ls, ls->count, head) && lines_insert(ls, ls->count, plugin_line);
 	}
 	for (int i = header + 1; i < ls->count && !is_any_section(ls->line[i]);)
-		if (is_engram_line(ls->line[i]))
+		if (is_mine(ls->line[i]))
 			lines_remove(ls, i);
 		else
 			i++;
@@ -383,7 +402,11 @@ static bool put_in_section(Lines *ls, const char *name, bool after_henkaku) {
 		}
 	if (at < 0)
 		at = section_end(ls, header);
-	return lines_insert(ls, at, PLUGIN_LINE);
+	return lines_insert(ls, at, plugin_line);
+}
+
+static bool put_in_section(Lines *ls, const char *name, bool after_henkaku) {
+	return put_line_in_section(ls, name, PLUGIN_LINE, is_engram_line, after_henkaku);
 }
 
 static const char *tai_config_path(void) {
@@ -447,14 +470,17 @@ static bool change_config(bool (*edit)(Lines *), int *changes, const char *uncha
 	return done;
 }
 
+static bool kernel_copied; // this install put engram_kernel.skprx in place
+
 static bool edit_install(Lines *ls) {
 	return put_in_section(ls, "main", false) && put_in_section(ls, "NPXS10015", true) &&
-	       put_in_section(ls, "NPXS10016", true);
+	       put_in_section(ls, "NPXS10016", true) &&
+	       (!kernel_copied || put_line_in_section(ls, "KERNEL", KERNEL_LINE, is_kernel_line, false));
 }
 
 static bool edit_uninstall(Lines *ls) {
 	for (int i = 0; i < ls->count;)
-		if (is_engram_line(ls->line[i]) || is_engram_comment(ls->line[i]))
+		if (is_engram_line(ls->line[i]) || is_kernel_line(ls->line[i]) || is_engram_comment(ls->line[i]))
 			lines_remove(ls, i);
 		else
 			i++;
@@ -516,10 +542,28 @@ static bool install(void) {
 	}
 	log_add(COLOR_GOOD, "Copied engram.suprx (%d bytes) to " PLUGIN_PATH ".", len);
 
+	// The kernel plugin. Engram runs without it (no music with the screen
+	// off, no covers or keys), so a failure here is said but doesn't stop it.
+	kernel_copied = false;
+	int klen = 0;
+	char *kernel = file_read(BUNDLED_KERNEL, PLUGIN_MAX, &klen);
+	if (!kernel) {
+		log_add(COLOR_WARN, "engram_kernel.skprx is missing from this installer: Engram goes in without it.");
+	} else {
+		kernel_copied = put_file(KERNEL_PATH, kernel, klen);
+		free(kernel);
+		if (kernel_copied)
+			log_add(COLOR_GOOD, "Copied engram_kernel.skprx (%d bytes) to " KERNEL_PATH ".", klen);
+		else
+			log_add(COLOR_WARN, "Couldn't copy engram_kernel.skprx to " KERNEL_PATH " (0x%08X): Engram goes in without it.",
+			        (unsigned)put_error);
+	}
+
 	int changes = 0;
 	if (!change_config(edit_install, &changes, "The config had Engram's lines already."))
 		return false;
-	log_add(COLOR_TEXT, "Engram is under *main, *NPXS10015 and *NPXS10016.");
+	log_add(COLOR_TEXT, kernel_copied ? "Engram is under *main, *NPXS10015 and *NPXS10016, its kernel plugin under *KERNEL."
+	                                  : "Engram is under *main, *NPXS10015 and *NPXS10016.");
 
 	sceIoMkdir(DATA_DIR, 0777);
 	sceIoMkdir(FONT_DIR, 0777);
@@ -548,6 +592,14 @@ static bool uninstall(void) {
 		}
 		log_add(COLOR_GOOD, "Deleted " PLUGIN_PATH ".");
 	}
+	// Running till the restart, but taiHEN loads it from the file only at boot.
+	if (file_exists(KERNEL_PATH)) {
+		if (sceIoRemove(KERNEL_PATH) < 0) {
+			log_add(COLOR_BAD, "Couldn't delete " KERNEL_PATH ".");
+			return false;
+		}
+		log_add(COLOR_GOOD, "Deleted " KERNEL_PATH ".");
+	}
 	log_add(COLOR_TEXT, "Your settings, fonts and logs stay in " DATA_DIR ".");
 	log_add(COLOR_GOOD, "Done. Restart the Vita to finish.");
 	return true;
@@ -558,35 +610,45 @@ static bool uninstall(void) {
 enum { ENGRAM_NONE, ENGRAM_SAME, ENGRAM_OTHER };
 static int engram_state;
 
-static int engram_installed(void) {
-	if (!file_exists(PLUGIN_PATH))
-		return ENGRAM_NONE;
+// Whether the file at path differs from the one the VPK carries (false when
+// either can't be read: nothing to compare, and nothing to say).
+static bool differs(const char *path, const char *bundled) {
 	int have_len = 0, own_len = 0;
-	char *have = file_read(PLUGIN_PATH, PLUGIN_MAX, &have_len);
-	char *own = file_read(BUNDLED_PLUGIN, PLUGIN_MAX, &own_len);
-	// (if either can't be read there is nothing to compare, and nothing to say)
+	char *have = file_read(path, PLUGIN_MAX, &have_len);
+	char *own = file_read(bundled, PLUGIN_MAX, &own_len);
 	bool other = have && own && (have_len != own_len || memcmp(have, own, (size_t)own_len) != 0);
 	free(have);
 	free(own);
-	return other ? ENGRAM_OTHER : ENGRAM_SAME;
+	return other;
+}
+
+// The kernel plugin counts too: an install from before it was carried (2.0)
+// is missing it, and says to update.
+static int engram_installed(void) {
+	if (!file_exists(PLUGIN_PATH))
+		return ENGRAM_NONE;
+	bool kernel_off = file_exists(BUNDLED_KERNEL) && (!file_exists(KERNEL_PATH) || differs(KERNEL_PATH, BUNDLED_KERNEL));
+	return differs(PLUGIN_PATH, BUNDLED_PLUGIN) || kernel_off ? ENGRAM_OTHER : ENGRAM_SAME;
 }
 
 // ---- the screen ----
 
-enum { VIEW_MENU, VIEW_WORKING, VIEW_RESULT, VIEW_WINDOW };
+enum { VIEW_MENU, VIEW_WORKING, VIEW_RESULT, VIEW_WINDOW, VIEW_FONTS };
 
-enum { MENU_INSTALL, MENU_FONTS, MENU_UPDATE, MENU_UNINSTALL, MENU_PROJECTS, MENU_EXIT };
-static const char *const MENU[] = {"Install or update Engram", "Add the fonts",     "Check for a new version",
-                                   "Uninstall Engram",         "My other projects", "Exit"};
+enum { MENU_INSTALL, MENU_FONTS, MENU_GFONTS, MENU_UPDATE, MENU_UNINSTALL, MENU_PROJECTS, MENU_EXIT };
+static const char *const MENU[] = {"Install or update Engram", "Add the fonts",    "Download fonts",
+                                   "Check for a new version",  "Uninstall Engram", "My other projects",
+                                   "Exit"};
 static const char *const MENU_HELP[] = {
-	"Copies Engram to ur0:tai and adds it to taiHEN's config.txt. A copy of the config is kept first.",
+	"Copies Engram and its kernel plugin to ur0:tai and adds them to taiHEN's config.txt. A copy of the config is kept first.",
 	"On: installing also puts Poppins and Righteous, this app's fonts, in Engram's fonts folder, to choose in its Font settings.",
+	"Every font on Google Fonts: search them, sort and filter them, see each in its own letters, and download it for Engram's Font settings.",
 	"Asks GitHub whether a newer Engram is out. If it is, this installer can download it and update itself.",
-	"Takes Engram out of config.txt and deletes the plugin. Your settings and fonts stay.",
+	"Takes Engram out of config.txt and deletes its plugins. Your settings and fonts stay.",
 	"More for the PS Vita by Engram's author. Select to see each one, and to install it from here.",
 	"Leaves without changing anything.",
 };
-#define MENU_COUNT 6
+#define MENU_COUNT 7
 
 static const char *const FEATURES[][2] = {
 	{"Scroll Animations", "15 effects for the icons as you scroll between pages"},
@@ -613,17 +675,18 @@ typedef struct {
 	bool has_data; // its releases come with data files, which a switch leaves out
 } Project;
 static const Project PROJECTS[] = {
-	{"Tweaks/Plugins", "Plugin", RGB(0x4C, 0xD9, 0xA4), "T", "tweaks",
-	 "Brings your plugins' settings pages together in one Tweaks/Plugins menu in Settings.",
+	{"Tweaks Reborn", "Plugin", RGB(0xFF, 0x8A, 0x4C), "T", "tweaks",
+	 "Brings your plugins' settings pages together in one Tweaks Reborn menu in Settings.",
 	 "github.com/chazzarchibald-ops/vita-tweaks-plugins",
-	 {"Adds a Tweaks/Plugins row to Settings, straight under HENkaku Settings, and moves every plugin's settings "
+	 {"Adds a Tweaks Reborn row to Settings, straight under HENkaku Settings, and moves every plugin's settings "
 	  "page into it.",
-	  "Finds pages by itself: a newly installed plugin shows up the next time Settings opens.",
-	  "Your choice: a switch for each plugin's page, to list it in Tweaks/Plugins or leave it where its plugin put it.",
+	  "Icons: choose the icon of its row in Settings and of every plugin it lists, from badges for Engram, "
+	  "Wi-Fi Turbo, Storage Turbo and more.",
+	  "Your choice: a switch for each plugin's page, to list it in Tweaks Reborn or leave it where its plugin put it.",
 	  "taiHEN Plugins: turn the plugins in your taiHEN config on and off, with a Reboot button.",
 	  "Safe: if Settings ever crashes on it, it steps out of the way.",
-	  "Install puts the Tweaks/Plugins Installer on the home screen: an app of its own, like this one, that "
-	  "installs Tweaks/Plugins and keeps it up to date."},
+	  "Install puts the Tweaks Reborn Installer on the home screen: an app of its own, like this one, that "
+	  "installs Tweaks Reborn and keeps it up to date."},
 	 6, false},
 	{"CyberFlow Launcher", "App", RGB(0xFC, 0xE4, 0x2A), "C", "cyberflow",
 	 "A Cyberpunk 2077 styled game launcher, built on RetroFlow's 3D coverflow library.",
@@ -651,8 +714,10 @@ static const Project PROJECTS[] = {
 // that order), and the folder its screenshots are in, which its photos are
 // made from.
 static const LiveSource LIVE[PROJECT_COUNT] = {
-	{"tweaks", TWEAKS_REPO, "screenshots", {TWEAKS_VPK, NULL, NULL}},
-	{"cyberflow", CYBERFLOW_REPO, "Media/Screenshots", {CYBERFLOW_VPK, CYBERFLOW_DATA, NULL}},
+	// Tweaks Reborn's bubble comes from its newest release's VPK (its installer: the app Install puts on the
+	// home screen). CyberFlow's VPK is 15 MB, too much to fetch for a bubble: it keeps the one built in.
+	{"tweaks", TWEAKS_REPO, "screenshots", {TWEAKS_VPK, NULL, NULL}, TWEAKS_VPK},
+	{"cyberflow", CYBERFLOW_REPO, "Media/Screenshots", {CYBERFLOW_VPK, CYBERFLOW_DATA, NULL}, NULL},
 };
 
 // The window has two levels: the projects, and behind a project's Download
@@ -672,16 +737,32 @@ static int rel_index, rel_top, rel_action, rel_scroll, rel_scroll_max;
 static bool data_files = true; // the switch: a release's data files are downloaded too
 static bool page_failed;       // the browser wouldn't open
 // The buttons of a right side.
-enum { ACT_DOWNLOAD, ACT_PAGE, ACT_INSTALL, ACT_DATA, ACT_RELEASE_PAGE };
+enum { ACT_DOWNLOAD, ACT_PAGE, ACT_QR, ACT_INSTALL, ACT_DATA, ACT_RELEASE_PAGE, ACT_RELEASE_QR };
 typedef struct {
 	int kind;
 	char label[40];
 	char size[12]; // the download's, as the release lists it, or ""
 } Button;
-#define BUTTONS_MAX 3
+#define BUTTONS_MAX 4
+// View QR: a page's address as a QR code over the right side, for a phone's
+// camera, as the Vita's own browser can't open GitHub any more.
+#define QR_VERSION_MAX 10 // up to 174 characters at ECC M: GitHub's addresses are far shorter
+static bool qr_open, qr_ok;
+static char qr_url[240];
+static uint8_t qr_code[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION_MAX)];
+
+static void qr_show(const char *url) {
+	static uint8_t temp[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION_MAX)];
+	snprintf(qr_url, sizeof(qr_url), "%s", url);
+	qr_ok = qrcodegen_encodeText(qr_url, temp, qr_code, qrcodegen_Ecc_MEDIUM, 1, QR_VERSION_MAX, qrcodegen_Mask_AUTO,
+	                             true);
+	qr_open = true;
+}
 // Which of the two looks the kept copy of the overlay has (gfx_save).
-enum { CHROME_NONE, CHROME_MAIN, CHROME_WINDOW };
+enum { CHROME_NONE, CHROME_MAIN, CHROME_WINDOW, CHROME_FONTS };
 static int chrome_kind;
+// Where the last drawing of the window put its buttons, for taps on them.
+static int win_button_x[BUTTONS_MAX], win_button_w[BUTTONS_MAX], win_button_count;
 
 // What the screen after "Working..." is showing, which decides its heading and buttons.
 typedef enum {
@@ -693,13 +774,12 @@ typedef enum {
 static ResultKind result_kind;
 static bool updater; // this program is running as the updater (update.h)
 
-#define PANEL_ALPHA 92
 #define LEFT_X 32
 #define RIGHT_X 456
 #define PANEL_Y 132
 #define PANEL_H 316
-#define ROW_Y (PANEL_Y + 50) // the menu's rows
-#define ROW_H 33
+#define ROW_Y (PANEL_Y + 48) // the menu's rows
+#define ROW_H 30
 #define ROW_TEXT 19.0f
 #define CARD_X (RIGHT_X + 16) // a project's card
 #define CARD_W 440
@@ -721,6 +801,8 @@ static bool updater; // this program is running as the updater (update.h)
 #define BUTTON_H 40
 #define RELEASE_ROWS 5 // releases that show at once
 
+static void fit_text(char *s, float size, int width);
+
 // A project's emblem, r across from its middle: its bubble's own picture cut
 // to a circle, where the VPK carries one that size, or a ball in its colour,
 // lit from the upper left, with its letter.
@@ -729,17 +811,27 @@ static void emblem(int project, int cx, int cy, int r, float letter_size) {
 		int project, r;
 		uint8_t *pixels;
 	} kept[4];
-	static int kept_count;
+	static int kept_count, kept_generation;
 	const Project *p = &PROJECTS[project];
 	const uint8_t *pixels = NULL;
+	if (kept_generation != live_bubble_generation()) { // a project's bubble has changed on GitHub
+		kept_generation = live_bubble_generation();
+		for (int i = 0; i < kept_count; i++)
+			free(kept[i].pixels);
+		kept_count = 0;
+	}
 	for (int i = 0; i < kept_count; i++)
 		if (kept[i].project == project && kept[i].r == r)
 			pixels = kept[i].pixels;
-	if (!pixels && p->icon && kept_count < 4) {
-		char path[80];
-		snprintf(path, sizeof(path), "app0:icons/%s_%d.rgb", p->icon, r * 2);
-		int len = 0;
-		char *data = file_read(path, r * r * 12, &len);
+	if (!pixels && kept_count < 4) {
+		// the bubble its repository has now, else the one this installer came with
+		char *data = (char *)live_bubble(project, r * 2);
+		int len = data ? r * r * 12 : 0;
+		if (!data && p->icon) {
+			char path[80];
+			snprintf(path, sizeof(path), "app0:icons/%s_%d.rgb", p->icon, r * 2);
+			data = file_read(path, r * r * 12, &len);
+		}
 		if (data && len == r * r * 12) {
 			kept[kept_count].project = project;
 			kept[kept_count].r = r;
@@ -811,7 +903,7 @@ static void render_ui(int view, int selected, int installed, bool ok, const char
 		int y = ROW_Y + i * ROW_H;
 		bool on = i == selected && view == VIEW_MENU;
 		if (on)
-			gfx_panel(LEFT_X + 14, y - 4, 376, 31, 11, COLOR_ACCENT, 64);
+			gfx_panel(LEFT_X + 14, y - 4, 376, 29, 11, COLOR_ACCENT, 64);
 		gfx_text(LEFT_X + 32, y, ROW_TEXT, on ? COLOR_TEXT : COLOR_DIM, 255, MENU[i]);
 		if (i == MENU_FONTS) { // a switch: its state at the right
 			const char *state = add_fonts ? "On" : "Off";
@@ -819,11 +911,32 @@ static void render_ui(int view, int selected, int installed, bool ok, const char
 			         255, state);
 		}
 	}
-	gfx_text_wrap(LEFT_X + 32, PANEL_Y + 254, 344, 14.0f, 19, COLOR_DIM, MENU_HELP[selected]);
+	gfx_text_wrap(LEFT_X + 32, PANEL_Y + 258, 344, 14.0f, 19, COLOR_DIM, MENU_HELP[selected]);
 
 	// right: what Engram does, the other projects, or what just happened
 	if (view == VIEW_MENU && selected == MENU_PROJECTS) {
 		render_projects(-1);
+	} else if (view == VIEW_MENU && selected == MENU_GFONTS) { // the list: how many of each kind
+		gfx_text(RIGHT_X + 24, PANEL_Y + 18, 16.0f, COLOR_ACCENT, 255, "Fonts from Google Fonts");
+		int total = fb_family_count();
+		if (!total) {
+			gfx_text_wrap(RIGHT_X + 24, PANEL_Y + 52, 424, 15.0f, 21, COLOR_TEXT,
+			              "Every font family on Google Fonts, as its website lists them. The list comes from Google "
+			              "the first time this page opens with the Vita online.");
+		} else {
+			char line[64];
+			snprintf(line, sizeof(line), "%d font families", total);
+			gfx_text(RIGHT_X + 24, PANEL_Y + 50, 22.0f, COLOR_TEXT, 255, line);
+			for (int i = 0; i < CAT_KINDS; i++) {
+				int y = PANEL_Y + 92 + i * 30;
+				snprintf(line, sizeof(line), "%d", fb_kind_count(i));
+				gfx_text(RIGHT_X + 24, y, 17.0f, COLOR_TEXT, 255, CAT_KIND_NAMES[i]);
+				gfx_text(RIGHT_X + 448 - gfx_text_width(15.0f, line), y + 2, 15.0f, COLOR_DIM, 255, line);
+			}
+		}
+		gfx_text_wrap(RIGHT_X + 24, PANEL_Y + 250, 424, 13.5f, 18, COLOR_DIM,
+		              "Search them, sort by popular, trending or new, filter by kind and language, and see each "
+		              "in its own letters before you download it.");
 	} else if (view == VIEW_MENU) {
 		gfx_text(RIGHT_X + 24, PANEL_Y + 18, 16.0f, COLOR_ACCENT, 255, "What Engram does");
 		for (int i = 0; i < FEATURE_COUNT; i++) {
@@ -863,7 +976,7 @@ static void render_ui(int view, int selected, int installed, bool ok, const char
 	else if (view == VIEW_WORKING)
 		snprintf(hint, sizeof(hint), "One moment...");
 	else
-		snprintf(hint, sizeof(hint), "Up / Down: choose        %s: select        START: exit", enter_name);
+		snprintf(hint, sizeof(hint), "Up / Down or tap: choose        %s or tap again: select        START: exit", enter_name);
 	gfx_text(LEFT_X + 24, 476, 16.0f, COLOR_DIM, 255, hint);
 	if (perf && perf[0])
 		gfx_text(LEFT_X + 896 - 24 - gfx_text_width(16.0f, perf), 476, 16.0f, COLOR_DIM, 255, perf);
@@ -925,6 +1038,8 @@ static int window_buttons(const Release *release, Button *b) {
 		snprintf(b[n++].label, sizeof(b[0].label), "Download");
 		b[n].kind = ACT_PAGE;
 		snprintf(b[n++].label, sizeof(b[0].label), "Open its page");
+		b[n].kind = ACT_QR;
+		snprintf(b[n++].label, sizeof(b[0].label), "View QR");
 		return n;
 	}
 	if (!release)
@@ -943,6 +1058,8 @@ static int window_buttons(const Release *release, Button *b) {
 	}
 	b[n].kind = ACT_RELEASE_PAGE;
 	snprintf(b[n++].label, sizeof(b[0].label), "Open release page");
+	b[n].kind = ACT_RELEASE_QR;
+	snprintf(b[n++].label, sizeof(b[0].label), "View QR");
 	return n;
 }
 
@@ -981,7 +1098,29 @@ static void pane_project(const LiveInfo *info) {
 		const char *why = info->getting_photos ? "Getting its photos from GitHub..."
 		                                       : "Its photos come from GitHub when the Vita is online.";
 		gfx_panel(px, y, PHOTO_W, PHOTO_H, 10, RGB(24, 28, 44), 255);
-		gfx_text(px + (PHOTO_W - gfx_text_width(14.0f, why)) / 2, y + PHOTO_H / 2 - 10, 14.0f, COLOR_DIM, 255, why);
+		const char *err = info->getting_photos ? "" : net_last_error();
+		if (err[0]) { // what went wrong, on up to two lines
+			why = "Couldn't get its photos from GitHub:";
+			char one[160], two[160] = "";
+			snprintf(one, sizeof(one), "%s", err);
+			if (gfx_text_width(12.0f, one) > PHOTO_W - 24) {
+				int mid = (int)strlen(one) / 2, cut = mid;
+				while (cut > 0 && one[cut] != ' ')
+					cut--;
+				if (cut == 0)
+					cut = mid;
+				snprintf(two, sizeof(two), "%s", one + cut + (one[cut] == ' '));
+				one[cut] = 0;
+			}
+			gfx_text(px + (PHOTO_W - gfx_text_width(14.0f, why)) / 2, y + PHOTO_H / 2 - 30, 14.0f, COLOR_DIM, 255, why);
+			gfx_text(px + (PHOTO_W - gfx_text_width(12.0f, one)) / 2, y + PHOTO_H / 2 - 6, 12.0f, COLOR_DIM, 255, one);
+			if (two[0])
+				gfx_text(px + (PHOTO_W - gfx_text_width(12.0f, two)) / 2, y + PHOTO_H / 2 + 12, 12.0f, COLOR_DIM, 255,
+				         two);
+		} else {
+			gfx_text(px + (PHOTO_W - gfx_text_width(14.0f, why)) / 2, y + PHOTO_H / 2 - 10, 14.0f, COLOR_DIM, 255,
+			         why);
+		}
 	}
 	y += PHOTO_H + 8;
 	if (info->photos) {
@@ -1073,6 +1212,59 @@ static void pane_release(const LiveInfo *info, const Release *release) {
 	scroll_bar(rel_scroll, rel_scroll_max);
 }
 
+// View QR: the code on the left of the right side, white with a quiet zone
+// of four modules round it, and the address beside it.
+static void pane_qr(void) {
+	int x0 = PANE_X + 8, text_x;
+	if (qr_ok) {
+		int size = qrcodegen_getSize(qr_code), total = size + 8, m = (PANE_H - 4) / total;
+		if (m < 1)
+			m = 1;
+		int square = m * total, y0 = PANE_Y + (PANE_H - square) / 2;
+		gfx_rect(x0, y0, square, square, RGB(255, 255, 255), 255);
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size;) { // a row's dark modules, a run at a time
+				if (!qrcodegen_getModule(qr_code, x, y)) {
+					x++;
+					continue;
+				}
+				int run = 1;
+				while (x + run < size && qrcodegen_getModule(qr_code, x + run, y))
+					run++;
+				gfx_rect(x0 + (4 + x) * m, y0 + (4 + y) * m, run * m, m, RGB(0, 0, 0), 255);
+				x += run;
+			}
+		text_x = x0 + square + 24;
+	} else {
+		text_x = x0;
+	}
+	int width = PANE_X + PANE_W - 8 - text_x, y = PANE_Y + 40;
+	gfx_text(text_x, y, 18.0f, COLOR_TEXT, 255, qr_ok ? "Open it on your phone" : "No QR code");
+	y = gfx_text_wrap(text_x, y + 34, width, 14.0f, 19, COLOR_DIM,
+	                  qr_ok ? "Point your phone's camera at the code to open:"
+	                        : "The address is too long for a QR code. It is:") + 10;
+	// the address, broken wherever it reaches the edge (it has no spaces)
+	const char *s = qr_url;
+	while (*s && y < PANE_Y + PANE_H - 16) {
+		char line[128];
+		int n = 0;
+		while (s[n] && n < (int)sizeof(line) - 1) {
+			line[n] = s[n];
+			line[n + 1] = '\0';
+			if (gfx_text_width(14.0f, line) > width)
+				break;
+			n++;
+		}
+		if (n == 0)
+			n = 1;
+		memcpy(line, s, (size_t)n);
+		line[n] = '\0';
+		gfx_text(text_x, y, 14.0f, COLOR_ACCENT, 255, line);
+		y += 19;
+		s += n;
+	}
+}
+
 // Names on the left; on the right something that scrolls, over a row of
 // buttons, which don't. During an install the right side shows its lines.
 static void render_window(void) {
@@ -1150,6 +1342,8 @@ static void render_window(void) {
 		int y = PANE_Y + 38;
 		for (int i = 0; i < log_count && y < PANE_Y + PANE_H - 16; i++)
 			y = gfx_text_wrap(PANE_X + 8, y, PANE_W - 16, 14.0f, 18, log_color[i], log_text[i]) + 4;
+	} else if (qr_open) {
+		pane_qr();
 	} else if (win_level == LEVEL_PROJECTS) {
 		pane_project(&info);
 	} else {
@@ -1161,17 +1355,28 @@ static void render_window(void) {
 	Button buttons[BUTTONS_MAX];
 	int count = window_buttons(has_release ? &release : NULL, buttons), bx = PANE_X;
 	int chosen = win_level == LEVEL_PROJECTS ? win_action : rel_action;
+	int pad = 32, gap = 10, all = 0;
+	for (int i = 0; i < count; i++)
+		all += gfx_text_width(15.0f, buttons[i].label) +
+		       (buttons[i].size[0] ? gfx_text_width(12.5f, buttons[i].size) + 10 : 0) + pad + (i ? gap : 0);
+	if (all > PANE_W) { // a release with Install, Data files and both pages: closer together
+		pad = 22;
+		gap = 6;
+	}
 	for (int i = 0; i < count; i++) {
 		const Button *b = &buttons[i];
-		int w = gfx_text_width(15.0f, b->label) + (b->size[0] ? gfx_text_width(12.5f, b->size) + 10 : 0) + 32;
+		int w = gfx_text_width(15.0f, b->label) + (b->size[0] ? gfx_text_width(12.5f, b->size) + 10 : 0) + pad;
 		bool on = win_side && i == chosen && !win_job;
 		gfx_panel(bx, BUTTON_Y, w, BUTTON_H, 12, on ? COLOR_ACCENT : RGB(255, 255, 255), on ? 84 : 18);
 		uint32_t color = win_job || (b->kind == ACT_DATA && !data_files && !on) ? COLOR_DIM : COLOR_TEXT;
-		int tw = gfx_text(bx + 16, BUTTON_Y + 9, 15.0f, color, 255, b->label);
+		int tw = gfx_text(bx + pad / 2, BUTTON_Y + 9, 15.0f, color, 255, b->label);
 		if (b->size[0])
-			gfx_text(bx + 16 + tw + 10, BUTTON_Y + 12, 12.5f, win_job ? COLOR_DIM : COLOR_ACCENT, 255, b->size);
-		bx += w + 10;
+			gfx_text(bx + pad / 2 + tw + 10, BUTTON_Y + 12, 12.5f, win_job ? COLOR_DIM : COLOR_ACCENT, 255, b->size);
+		win_button_x[i] = bx;
+		win_button_w[i] = w;
+		bx += w + gap;
 	}
+	win_button_count = count;
 
 	char hint[160];
 	const char *photos = win_level == LEVEL_PROJECTS && info.photos > 1 ? "L / R: photos      " : "";
@@ -1179,6 +1384,8 @@ static void render_window(void) {
 		snprintf(hint, sizeof(hint), "One moment... Keep this app open.");
 	else if (win_job)
 		snprintf(hint, sizeof(hint), "%s: back", back_name);
+	else if (qr_open)
+		snprintf(hint, sizeof(hint), "Scan it with your phone's camera      %s / %s: close", enter_name, back_name);
 	else if (page_failed)
 		snprintf(hint, sizeof(hint), "The browser wouldn't open. Its address is on the project's card.");
 	else if (win_side)
@@ -1191,9 +1398,9 @@ static void render_window(void) {
 	gfx_end();
 }
 
-// Tweaks/Plugins: its own installer, through the system's installer. That app
-// then puts the plugin in and keeps it up to date, so nothing of
-// Tweaks/Plugins' is placed from here.
+// Tweaks Reborn (Tweaks/Plugins until 2026-12): its own installer, through the
+// system's installer. That app then puts the plugin in and keeps it up to
+// date, so nothing of Tweaks Reborn's is placed from here.
 static bool install_tweaks(const char *tag) {
 	ProjectFile file;
 	char title[64];
@@ -1206,7 +1413,7 @@ static bool install_tweaks(const char *tag) {
 	free(vpk);
 	if (!ok)
 		return false;
-	say(SAY_GOOD, false, "Done. Open %s from the home screen to install Tweaks/Plugins.", title);
+	say(SAY_GOOD, false, "Done. Open %s from the home screen to install Tweaks Reborn.", title);
 	return true;
 }
 
@@ -1246,6 +1453,17 @@ static void window_install(const char *tag) {
 	job_running = false;
 }
 
+// ---- the fonts' page ----
+// fontbrowser.c; a download there puts each line it says on screen at once, as say does.
+
+static void fonts_present(void) {
+	fb_render(chrome_kind == CHROME_FONTS);
+	chrome_kind = CHROME_FONTS;
+	gfx_show();
+	liquid_frame(gfx_back(), gfx_back_index(), busy_clock, true, gfx_layers());
+	gfx_present();
+}
+
 // ---- redrawing ----
 // Redrawing the panels and text takes a few frames' worth of time, so it is
 // done on a thread of its own, out of sight (gfx.h), while this one goes on
@@ -1270,6 +1488,10 @@ static int redraw_thread(SceSize args, void *argp) {
 		SceUInt64 before = sceKernelGetProcessTimeWide();
 		if (redraw_what.view == VIEW_WINDOW)
 			render_window();
+		else if (redraw_what.view == VIEW_FONTS) {
+			fb_render(chrome_kind == CHROME_FONTS);
+			chrome_kind = CHROME_FONTS;
+		}
 		else
 			render_ui(redraw_what.view, redraw_what.selected, redraw_what.installed, redraw_what.ok, redraw_what.perf);
 		redraw_ms = (int)((sceKernelGetProcessTimeWide() - before) / 1000);
@@ -1309,6 +1531,10 @@ int main(void) {
 	engram_state = engram_installed();
 	bool threaded = redraw_start(); // (without it, redraws happen here as they used to)
 	live_start(LIVE, PROJECT_COUNT);
+	FbSetup fb = {btn_enter, btn_back, enter_name, back_name, VERSION_TEXT, fonts_present};
+	fb_setup(&fb);
+	fb_start();
+	tap_start();
 	updater = update_is_updater();
 	if (updater) {
 		// Opened by the installer to put its new version in. If that works
@@ -1339,11 +1565,18 @@ int main(void) {
 			pressed = queued;
 			queued = 0;
 		}
+		// and so do taps (the fonts' page takes its own, fontbrowser.c)
+		tap_poll();
+		int tx = 0, ty = 0;
+		bool tapped = idle && view != VIEW_FONTS && tap_take(&tx, &ty);
 		// what GitHub said, or a photo, has arrived
 		if (view == VIEW_WINDOW && live_generation() != live_seen) {
 			live_seen = live_generation();
 			redraw = true;
 		}
+		// the list or a preview has arrived, or a font was added or taken out
+		if (view == VIEW_FONTS && redraw_state == REDRAW_IDLE && fb_tick())
+			redraw = true;
 		if (pressed & SCE_CTRL_SELECT) { // how long a frame of liquid takes
 			perf_on = !perf_on;
 			perf[0] = '\0';
@@ -1352,6 +1585,24 @@ int main(void) {
 			redraw = true;
 		}
 		if (view == VIEW_MENU) {
+			// a tap on a row selects it, and a second one does what it says (so
+			// Uninstall, say, is never one stray touch away); a tap on a
+			// project's card opens that project
+			int card_tapped = -1;
+			if (tapped) {
+				for (int i = 0; i < MENU_COUNT; i++)
+					if (tap_in(tx, ty, LEFT_X + 14, ROW_Y + i * ROW_H - 4, 376, ROW_H)) {
+						if (i == selected)
+							pressed |= btn_enter;
+						selected = i;
+						redraw = true;
+					}
+				for (int i = 0; selected == MENU_PROJECTS && i < PROJECT_COUNT; i++)
+					if (tap_in(tx, ty, CARD_X, CARD_Y + i * (CARD_H + CARD_GAP), CARD_W, CARD_H)) {
+						pressed |= btn_enter;
+						card_tapped = i;
+					}
+			}
 			if (pressed & SCE_CTRL_START)
 				break;
 			if (pressed & SCE_CTRL_UP) {
@@ -1366,11 +1617,18 @@ int main(void) {
 			    (pressed & (btn_enter | SCE_CTRL_LEFT | SCE_CTRL_RIGHT))) {
 				add_fonts = !add_fonts;
 				redraw = true;
+			} else if (selected == MENU_GFONTS && (pressed & (btn_enter | SCE_CTRL_RIGHT))) {
+				view = VIEW_FONTS;
+				fb_open();
+				redraw = true;
 			} else if (selected == MENU_PROJECTS && (pressed & (btn_enter | SCE_CTRL_RIGHT))) {
 				view = VIEW_WINDOW;
 				win_level = LEVEL_PROJECTS;
 				win_project = win_action = win_scroll = win_photo = 0;
-				win_side = win_job = page_failed = false;
+				if (card_tapped >= 0)
+					win_project = card_tapped;
+				win_side = win_job = page_failed = qr_open = false;
+				tap_clear();
 				live_ask(); // the newest releases and photos, in the background
 				redraw = true;
 			} else if (pressed & btn_enter) {
@@ -1400,6 +1658,66 @@ int main(void) {
 			int scroll_max = releases ? rel_scroll_max : win_scroll_max;
 			if (*action >= count)
 				*action = 0;
+			// a swipe scrolls the right side; a tap acts on what is under it
+			if (qr_open) { // any button or tap puts the code away, and does nothing else
+				if (tapped || (pressed & any)) {
+					qr_open = false;
+					redraw = true;
+				}
+				tapped = false;
+				pressed = 0;
+			}
+			int swiped = idle && !win_job && !qr_open ? tap_swipe(8) : 0;
+			if (swiped) {
+				*scroll -= swiped * 8;
+				if (*scroll > scroll_max)
+					*scroll = scroll_max;
+				if (*scroll < 0)
+					*scroll = 0;
+				redraw = true;
+			}
+			if (tapped) {
+				redraw = true;
+				if (win_job) {
+					if (!job_running)
+						pressed |= btn_enter;
+				} else if (ty < WIN_Y) { // the title: back a level
+					if (releases) {
+						win_level = LEVEL_PROJECTS;
+						win_side = false;
+					} else {
+						view = VIEW_MENU;
+					}
+				} else if (!releases && tap_in(tx, ty, LIST_X, WIN_Y, LIST_W, WIN_H)) {
+					for (int i = 0; i < PROJECT_COUNT; i++)
+						if (tap_in(tx, ty, LIST_X + 12, WIN_Y + 16 + i * 68, LIST_W - 24, 58) && i != win_project) {
+							win_project = i;
+							win_action = win_scroll = win_photo = 0;
+						}
+					win_side = false;
+				} else if (releases && tap_in(tx, ty, LIST_X, WIN_Y, LIST_W, 60)) { // the project over its releases
+					win_level = LEVEL_PROJECTS;
+					win_side = false;
+				} else if (releases && tap_in(tx, ty, LIST_X, WIN_Y + 60, LIST_W, WIN_H - 60)) {
+					for (int k = 0; k < RELEASE_ROWS; k++)
+						if (tap_in(tx, ty, LIST_X + 12, WIN_Y + 66 + k * 58, LIST_W - 24, 52) && rel_top + k < info.releases &&
+						    rel_top + k != rel_index) {
+							rel_index = rel_top + k;
+							rel_action = rel_scroll = 0;
+						}
+					win_side = false;
+				} else if (tap_in(tx, ty, PANE_X, BUTTON_Y, PANE_W, BUTTON_H)) {
+					for (int i = 0; i < win_button_count && i < count; i++)
+						if (tap_in(tx, ty, win_button_x[i], BUTTON_Y, win_button_w[i], BUTTON_H)) {
+							win_side = true;
+							*action = i;
+							pressed |= btn_enter;
+						}
+				} else if (!releases && info.photos > 1 &&
+				           tap_in(tx, ty, PANE_X + (PANE_W - PHOTO_W) / 2, PANE_Y - win_scroll, PHOTO_W, PHOTO_H)) {
+					pressed |= SCE_CTRL_RTRIGGER; // the next photo
+				}
+			}
 			if (win_job) { // what an install said is up: read it, then back
 				if (pressed & (btn_enter | btn_back)) // either: there is only the one thing to do
 					win_job = false;
@@ -1447,6 +1765,13 @@ int main(void) {
 					rel_index = rel_top = rel_action = rel_scroll = 0;
 				} else if (kind == ACT_DATA) {
 					data_files = !data_files;
+				} else if (kind == ACT_QR || kind == ACT_RELEASE_QR) {
+					char url[240];
+					if (kind == ACT_QR)
+						snprintf(url, sizeof(url), "https://%s", PROJECTS[win_project].where);
+					else
+						snprintf(url, sizeof(url), "https://%s/releases/tag/%s", PROJECTS[win_project].where, chosen.tag);
+					qr_show(url);
 				} else if (kind == ACT_PAGE || kind == ACT_RELEASE_PAGE) {
 					// the page, in the Vita's browser, over this app
 					char uri[240];
@@ -1463,6 +1788,16 @@ int main(void) {
 					start += sceKernelGetProcessTimeWide() - before; // the liquid picks up where it was
 				}
 			}
+		} else if (view == VIEW_FONTS) {
+			SceUInt64 before = sceKernelGetProcessTimeWide();
+			busy_clock = (double)(before - start) / 1000000.0;
+			bool waited = false;
+			if (pressed)
+				redraw = true;
+			if (!fb_input(pressed, idle, &waited))
+				view = VIEW_MENU;
+			if (waited)
+				start += sceKernelGetProcessTimeWide() - before; // the liquid picks up where it was
 		} else if (view == VIEW_WORKING) {
 			// Both buffers have shown "Working..." by the third frame after it was drawn.
 			if (idle && ++working_frames > 2) {
@@ -1487,6 +1822,8 @@ int main(void) {
 				redraw = true;
 			}
 		} else {
+			if (tapped && view == VIEW_RESULT)
+				pressed |= btn_enter; // a tap reads as done: back to the menu
 			if ((pressed & SCE_CTRL_START) && result_kind == RESULT_PLUGIN) {
 				scePowerRequestColdReset();
 			} else if ((pressed & SCE_CTRL_START) && result_kind == RESULT_UPDATE_READY) {
@@ -1517,6 +1854,10 @@ int main(void) {
 			} else {
 				if (view == VIEW_WINDOW)
 					render_window();
+				else if (view == VIEW_FONTS) {
+					fb_render(chrome_kind == CHROME_FONTS);
+					chrome_kind = CHROME_FONTS;
+				}
 				else
 					render_ui(view, selected, redraw_what.installed, ok, perf);
 				gfx_show();

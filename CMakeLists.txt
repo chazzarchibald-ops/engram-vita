@@ -11,7 +11,7 @@ endif()
 project(engram C CXX ASM)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
-add_executable(engram main.cpp config.cpp effects.cpp font.cpp shell.cpp settings.cpp tai.cpp paf_stubs.S)
+add_executable(engram main.cpp config.cpp effects.cpp font.cpp shell.cpp settings.cpp tai.cpp music.cpp loading.cpp keys.cpp fluid.cpp paf_stubs.S)
 
 # Paf's C++ headers (ScePaf-RE) aren't part of the SDK, or of this repository.
 set(PAF_HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../refs/sdk/paf_headers/include" CACHE PATH
@@ -32,9 +32,11 @@ target_link_options(engram PRIVATE -nostartfiles -nostdlib)
 target_link_libraries(engram
   taihen_stub
   SceCtrl_stub_weak
+  SceTouch_stub_weak
   SceIofilemgr_stub_weak
   SceKernelThreadMgr_stub_weak
   SceLibKernel_stub_weak
+  SceProcessmgr_stub_weak
   SceMotion_stub_weak
   SceSysmem_stub_weak
   SceAppMgr_stub_weak

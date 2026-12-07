@@ -2168,6 +2168,10 @@ static const PlaceDef PLACE_DEFS[PLACE_COUNT] = {
 	{"indicator_plugin", 0xFFD7E3F0, 6, "status bar", 0},
 	{"coldboot_plugin", 0x9910C239, 7, "boot warning"},    // one text, 720x48, up by frame 6
 	{"power_manage_plugin", 0xB4093C4B, 8, "quick menu"},  // its texts are made as it first opens
+	// The on-screen keyboard and the passcode keypad: ime_plugin.rco has the
+	// one page. Its keys are made in code as it opens, in a family of their
+	// own (the Live Area font, family 0, never reached them).
+	{"ime_plugin", 0x9917A0AB, 9, "keyboard & keypad"},
 };
 static struct {
 	void *data; // the font read into memory, only if opening its file failed
@@ -2403,6 +2407,9 @@ static void label_text(void *label, char *out, int size, unsigned *len_out) {
 // Texts moved to a place's family, or laid out again, a pass: see
 // place_relayout. The ones not reached this pass are next pass's.
 #define PL_TEXTS_PER_PASS 2
+// The keyboard's keys: some 50 labels, made each time it opens. At 2 a pass
+// they'd change one row at a time for a second and a half.
+#define PL_KEYS_PER_PASS 8
 static int pl_budget; // retags left this pass
 
 // The family a place's text goes to: its group's (places[p].fam), or back
@@ -2561,7 +2568,7 @@ static int place_relayout(int p, ui::Widget *w, int depth, int *skip, int *budge
 static void place_relayout_step(int p, ui::Widget *scene) {
 	if (!places[p].relayout || !scene)
 		return;
-	int skip = places[p].relayout_from, budget = PL_TEXTS_PER_PASS;
+	int skip = places[p].relayout_from, budget = p == PLACE_KEYBOARD ? PL_KEYS_PER_PASS : PL_TEXTS_PER_PASS;
 	bool more = false;
 	places[p].relayout_from += place_relayout(p, scene, 0, &skip, &budget, &more);
 	if (more)
@@ -2667,7 +2674,7 @@ static void place_fonts(void) {
 	if (places_ready == 0) {
 		bool any = false;
 		for (int p = 0; p < PLACE_COUNT; p++)
-			if (place_file(p)[0])
+			if (place_file(p)[0] && p != PLACE_KEYBOARD)
 				any = true;
 		if (!any) {
 			places_ready = -1;
@@ -2682,7 +2689,9 @@ static void place_fonts(void) {
 		}
 		for (int p = 0; p < PLACE_COUNT; p++) {
 			const char *file = place_file(p);
-			if (!file[0])
+			// Keyboard & Keypad isn't text in SceShell: its keys are pictures,
+			// drawn again in its font by engram_kernel.
+			if (!file[0] || p == PLACE_KEYBOARD)
 				continue;
 			places[p].on = place_check(p, file);
 			log_line("place fonts: %s font %s %s (%u bytes), family %d\n", PLACE_DEFS[p].what, file,
@@ -2710,7 +2719,7 @@ static void place_fonts(void) {
 		if (!places[p].on)
 			continue;
 		ui::Widget *scene = place_root(p);
-		pl_budget = PL_TEXTS_PER_PASS;
+		pl_budget = p == PLACE_KEYBOARD ? PL_KEYS_PER_PASS : PL_TEXTS_PER_PASS;
 		if (scene) {
 			place_retag(p, scene, 0);
 			place_relayout_step(p, scene);
@@ -2889,6 +2898,7 @@ static void *shell_get_text_patched(void *a0, void *idp) {
 }
 
 void shell_paf_loaded(void) {
+	loading_hooks_start();
 	if (!ENGRAM_FONT_PROBE || gettext_hook >= 0)
 		return;
 	gettext_hook = taiHookFunctionImport(&gettext_ref, "SceShell", 0x4D9A9DD0, 0x19CEFDA7,
@@ -3417,10 +3427,25 @@ static void forget_home(void) {
 }
 
 // Paf calls this on its main thread every frame, the only place widgets are safe to touch.
+// The first frames' steps go to the log: the sixth Fluid test build's two
+// boots ended within a second of "frame callback registered", with nothing
+// logged after it.
+// 0 builds Engram with no Fluid at all (a test build: the wave, 2026-12-05).
+#ifndef ENGRAM_FLUID
+#define ENGRAM_FLUID 1
+#endif
+
+#define BOOT_STEP(what)                                                    \
+	do {                                                                   \
+		if (frame <= 3)                                                    \
+			log_line("frame %u: %s\n", (unsigned)frame, what);           \
+	} while (0)
+
 static void on_frame(void *arg) {
 	frame++;
 	if (!first_frame_at)
 		first_frame_at = sceKernelGetProcessTimeWide();
+	BOOT_STEP("start");
 
 	if (cfg_pending) {
 		cfg = pending_cfg;
@@ -3435,10 +3460,27 @@ static void on_frame(void *arg) {
 	font_probe();
 #endif
 #if ENGRAM_PLACE_FONTS
+	BOOT_STEP("place fonts");
 	place_fonts();
 #endif
+	BOOT_STEP("music player");
+	music_frame(cfg.music_player != 0, cfg.music_paused != 0, cfg.music_keep != 0, cfg.music_colors,
+	            cfg.music_see_through != 0, cfg.music_cache != 0, cfg.music_pulse,
+	            cfg.music_pulse_src, &cfg.vis);
+	BOOT_STEP("quick menu");
+	quickmenu_frame(cfg.qm_cover != 0, cfg.qm_colors != 0, cfg.qm_see_through != 0);
+	BOOT_STEP("loading");
+	loading_frame(cfg.load_on != 0, cfg.load_fx, cfg.load_speed);
+	BOOT_STEP("fluid");
+#if ENGRAM_FLUID
+	fluid_frame(&cfg); // the places seen last frame
+	BOOT_STEP("lock screen fluid");
+	lock_fluid_frame(cfg.fluid_lock != 0, cfg.fluid_lock_game != 0);
+#endif
 
+	BOOT_STEP("home scene");
 	ui::Scene *scene = find_home_scene();
+	BOOT_STEP(scene ? "home scene found" : "no home scene");
 	if (!scene) {
 		forget_home();
 		motion_off();
@@ -3459,6 +3501,7 @@ static void on_frame(void *arg) {
 		if (visible != visible_last && visible_logs < VISIBLE_LOG_LIMIT) {
 			visible_logs++;
 			log_line("home page %s at frame %u\n", visible ? "showing" : "hidden: Engram rests", (unsigned)frame);
+			memory_survey(visible ? "as the home page showed" : "as the home page hid");
 		}
 		if (!visible) {
 			if (visible_last != 0) {
@@ -3489,6 +3532,7 @@ static void on_frame(void *arg) {
 			return;
 		}
 		log_line("scroll box %p found at frame %u\n", scroll_box, (unsigned)frame);
+		memory_survey("with the home page's icons in");
 		depth_hold_until = frame + DEPTH_HOLD_FRAMES;
 	}
 	folder_container_count = 0;
@@ -3709,6 +3753,7 @@ static void early_frame(void *arg) {
 		return;
 	}
 	early_frames++;
+	loading_frame(cfg.load_on != 0, cfg.load_fx, cfg.load_speed); // the spinner after the boot warning
 #if ENGRAM_PLACE_FONTS
 	open_shared_fonts();
 	share_cjk_slots();
@@ -3732,6 +3777,9 @@ static SceInt32 sceAVConfigRegisterCallback_patched(SceUID cbid, SceInt32 a2) {
 		common::MainThreadCallList::Register(on_frame, NULL);
 		frame_registered = 1;
 		log_line("frame callback registered\n");
+		SceInt32 ret = TAI_NEXT(sceAVConfigRegisterCallback_patched, avconfig_ref, cbid, a2);
+		log_line("AVConfig callback: 0x%08X\n", (unsigned)ret);
+		return ret;
 	}
 	return TAI_NEXT(sceAVConfigRegisterCallback_patched, avconfig_ref, cbid, a2);
 }
@@ -3742,6 +3790,7 @@ static int poll_thread_entry(SceSize args, void *argp) {
 	bool booting_cleared = false;
 	bool first_frame_logged = false;
 	Config last = cfg;
+	log_line("poll thread running\n");
 	while (poll_running) {
 		if (!first_frame_logged && first_frame_at) {
 			first_frame_logged = true;
@@ -3875,10 +3924,13 @@ int shell_start(void) {
 	if (poll_thread >= 0)
 		sceKernelStartThread(poll_thread, 0, NULL);
 	log_line("poll thread: 0x%08X\n", poll_thread);
+	music_start();
 	return 0;
 }
 
 void shell_stop(void) {
+	loading_app_stop(); // the hooks, SceShell's too
+	music_stop();
 	font_stop();
 	if (gettext_hook >= 0) {
 		taiHookRelease(gettext_hook, gettext_ref);

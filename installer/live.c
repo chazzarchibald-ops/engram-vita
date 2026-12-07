@@ -9,9 +9,12 @@
 #include <string.h>
 
 #include "files.h"
+#include "json.h"
 #include "lookup.h"
 #include "net.h"
 #include "png.h"
+#include "sha256.h"
+#include "unzip.h"
 
 #define API "https://api.github.com/repos/"
 #define CACHE_DIR "ux0:data/engram_installer"
@@ -22,6 +25,9 @@
 #define SHOT_PIXELS (4 * 1024 * 1024) // and its size unpacked
 #define PHOTO_BYTES (PHOTO_W * PHOTO_H * 3)
 #define PHOTO_FILL 0x2C1C18 // what shows beside a photo of another shape: the panel's dark blue
+#define BUBBLE_DIR CACHE_DIR "/bubbles"
+#define BUBBLE_MAX (512 * 1024)          // an icon0.png
+#define BUBBLE_VPK_MAX (4 * 1024 * 1024) // and the VPK it is taken from: a bigger one keeps its built-in bubble
 #define PROJECTS_MAX 4
 
 typedef struct {
@@ -34,7 +40,7 @@ typedef struct {
 static const LiveSource *sources;
 static int source_count;
 static Live live[PROJECTS_MAX];
-static int generation;
+static int generation, bubble_generation;
 static SceUID mutex = -1, wake = -1;
 
 static void lock(void) {
@@ -193,6 +199,83 @@ static bool fetch_photo(int project, const Shot *shot) {
 	return ok;
 }
 
+static void bubble_path(int project, int size, char *path, int path_size) {
+	if (size > 0)
+		snprintf(path, (size_t)path_size, BUBBLE_DIR "/%s_%d.rgb", sources[project].key, size);
+	else
+		snprintf(path, (size_t)path_size, BUBBLE_DIR "/%s.sha", sources[project].key);
+}
+
+// The bubble (sce_sys/icon0.png) inside a VPK held in memory, as pixels. NULL if it has none.
+static uint8_t *vpk_bubble(const uint8_t *vpk, uint32_t len, int *w, int *h) {
+	static ZipEntry entries[512]; // (only this thread looks)
+	int n = zip_entries(vpk, len, entries, 512);
+	for (int i = 0; i < n; i++) {
+		if (entries[i].name_len != 17 || memcmp(entries[i].name, "sce_sys/icon0.png", 17) != 0)
+			continue;
+		if (entries[i].size > BUBBLE_MAX)
+			return NULL;
+		uint8_t *png = zip_extract(vpk, len, &entries[i]);
+		uint8_t *rgb = png ? png_decode(png, entries[i].size, 1024 * 1024, w, h) : NULL;
+		free(png);
+		return rgb;
+	}
+	return NULL;
+}
+
+// Its app's bubble, from the VPK of its newest release that has one, when
+// that VPK isn't the one the kept bubble came from: so a project's new icon
+// shows here as soon as it is released, without a new installer. answer is
+// GitHub's list of its releases, newest first.
+static void fetch_bubble(int project, const char *answer) {
+	const LiveSource *src = &sources[project];
+	char why[160], path[200], fresh[208], got[65];
+	int len = 0, w = 0, h = 0;
+	ReleaseFile file;
+	if (!src->bubble_vpk || !lookup_asset(answer, src->repo, src->bubble_vpk, &file) || file.size > BUBBLE_VPK_MAX)
+		return;
+	bubble_path(project, 0, path, sizeof(path));
+	char *kept = file_read(path, 128, &len);
+	bool same = kept && len == 64 && memcmp(kept, file.digest, 64) == 0; // that VPK's SHA-256
+	free(kept);
+	if (same)
+		return;
+	uint8_t *vpk = (uint8_t *)net_get(file.url, NULL, BUBBLE_VPK_MAX, &len, NULL, why, sizeof(why));
+	if (!vpk)
+		return;
+	sha256_hex(vpk, (uint32_t)len, got);
+	uint8_t *rgb = len == file.size && strcmp(got, file.digest) == 0 ? vpk_bubble(vpk, (uint32_t)len, &w, &h) : NULL;
+	free(vpk);
+	if (!rgb)
+		return;
+	bool ok;
+	sceIoMkdir(CACHE_DIR, 0777);
+	sceIoMkdir(BUBBLE_DIR, 0777);
+	sceIoRemove(path); // the old checksum: until the new one is written, the pictures don't count
+	static const int sizes[] = LIVE_BUBBLE_SIZES;
+	ok = true;
+	for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]) && ok; i++) {
+		uint8_t *small = photo_fit(rgb, w, h, sizes[i], sizes[i], PHOTO_FILL);
+		bubble_path(project, sizes[i], path, sizeof(path));
+		snprintf(fresh, sizeof(fresh), "%s.new", path);
+		ok = small && file_write_checked(fresh, (const char *)small, sizes[i] * sizes[i] * 3);
+		if (ok) {
+			sceIoRemove(path);
+			ok = sceIoRename(fresh, path) >= 0;
+		}
+		free(small);
+	}
+	free(rgb);
+	if (!ok)
+		return;
+	bubble_path(project, 0, path, sizeof(path));
+	file_write(path, file.digest, 64); // last, so a bubble half written is fetched again
+	lock();
+	bubble_generation++;
+	generation++;
+	unlock();
+}
+
 static void ask_project(int project) {
 	const LiveSource *src = &sources[project];
 	char why[160], url[256], path[200];
@@ -217,6 +300,7 @@ static void ask_project(int project) {
 		sceIoMkdir(RELEASE_DIR, 0777);
 		releases_path(project, path, sizeof(path));
 		file_write(path, answer, len); // kept for the next time, and for when there is no network
+		fetch_bubble(project, answer);
 	}
 	free(answer);
 	lock();
@@ -368,4 +452,25 @@ uint8_t *live_photo(int project, int index) {
 		data = NULL;
 	}
 	return (uint8_t *)data;
+}
+
+uint8_t *live_bubble(int project, int size) {
+	char path[200];
+	if (project < 0 || project >= source_count || !sources[project].bubble_vpk)
+		return NULL;
+	bubble_path(project, 0, path, sizeof(path));
+	if (!file_exists(path)) // (its pictures are whole only once this is written)
+		return NULL;
+	bubble_path(project, size, path, sizeof(path));
+	int len = 0;
+	char *data = file_read(path, size * size * 3, &len);
+	if (data && len != size * size * 3) {
+		free(data);
+		data = NULL;
+	}
+	return (uint8_t *)data;
+}
+
+int live_bubble_generation(void) {
+	return bubble_generation;
 }

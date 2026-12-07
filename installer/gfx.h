@@ -15,6 +15,14 @@ bool gfx_init(void);
 bool gfx_has_font(void);
 // The font the text calls after this one use. FONT_TEXT to begin with.
 void gfx_font(GfxFont font);
+// Downloaded fonts, shown in their own letters: up to GFX_PREVIEWS open at
+// once, the one used longest ago closed to make room. gfx_preview_open opens
+// the font file at path (or finds it open) and returns a handle for
+// gfx_font_preview, or -1 if it can't be opened (one that couldn't isn't
+// tried again). Only the thread that draws calls these.
+#define GFX_PREVIEWS 8
+int gfx_preview_open(const char *path, int max);
+void gfx_font_preview(int handle);
 
 // The next look of the screen is drawn between these two, out of sight: begin
 // clears its overlay, end makes its scene. gfx_show then puts it on screen in
@@ -31,6 +39,8 @@ const LiquidLayers *gfx_layers(void);
 
 // A rounded panel of tinted glass with a faint edge.
 void gfx_panel(int x, int y, int w, int h, int radius, uint32_t rgb, int alpha);
+// A plain filled rectangle: square corners, no edge (a QR code's modules).
+void gfx_rect(int x, int y, int w, int h, uint32_t rgb, int alpha);
 // A filled circle.
 void gfx_dot(int cx, int cy, int radius, uint32_t rgb, int alpha);
 // A picture with rounded corners: w x h pixels of red, green and blue, a byte each.

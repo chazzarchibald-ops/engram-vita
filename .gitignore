@@ -21,3 +21,6 @@ installer/test/zip_expect.txt
 
 installer/test/photo_case.h
 installer/test/photo_expect.txt
+
+# Python caches
+__pycache__/

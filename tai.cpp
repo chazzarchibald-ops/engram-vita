@@ -294,8 +294,19 @@ static void rewrite(const char *in, int len, Line *lines, int n, const Plan *pla
 	}
 }
 
-// Which ids want Engram: an app whose font isn't the system's, if it's on
-// this Vita. Settings is left out: its sections are set up by hand.
+// Apps Loading Animations leaves out: Party and near (no .rco at all), and
+// Videos (kept to fonts only, for now).
+static bool loading_skips(const char *id) {
+	static const char *const SKIP[] = {"NPXS10001", "NPXS10000", "NPXS10010", "NPXS10085"};
+	for (unsigned i = 0; i < sizeof(SKIP) / sizeof(SKIP[0]); i++)
+		if (str_eq(id, SKIP[i]))
+			return true;
+	return false;
+}
+
+// Which ids want Engram: an app whose font isn't the system's, or every app
+// Loading Animations draws in while it's on, if it's on this Vita. Settings
+// is left out: its sections are set up by hand.
 static void make_plan(const Config *cfg, Plan *plan) {
 	// If vs0:app can't be looked at from here, every app counts as there.
 	bool can_look = file_exists("vs0:app/NPXS10015");
@@ -312,7 +323,8 @@ static void make_plan(const Config *cfg, Plan *plan) {
 			char dir[32];
 			sceClibSnprintf(dir, sizeof(dir), "vs0:app/%s", id);
 			plan->ids[plan->count] = id;
-			plan->want[plan->count] = font && (!can_look || file_exists(dir));
+			bool loading = cfg->load_on && !loading_skips(id);
+			plan->want[plan->count] = (font || loading) && (!can_look || file_exists(dir));
 			plan->count++;
 		}
 	}
@@ -468,6 +480,58 @@ int tai_sync(const Config *cfg) {
 done:
 	sceKernelFreeMemBlock(block);
 	return ret;
+}
+
+// Whether taiHEN's config has engram_kernel.skprx on a line that isn't a
+// comment. Engram calls the kernel plugin only if it's listed there and its
+// stub was linked: an unlinked weak stub's words aren't code, and calling one
+// kills the process (the suspect in 2.0's boot crash on a 3.60 console with
+// no kernel plugin, 2026-12-07). Read once, a piece at a time, no big buffer.
+bool tai_lists_kernel_plugin(void) {
+	static int known = -1;
+	if (known >= 0)
+		return known != 0;
+	static const char needle[] = "engram_kernel";
+	const int need = (int)sizeof(needle) - 1;
+	SceUID fd = sceIoOpen(TAI_UX0, SCE_O_RDONLY, 0);
+	if (fd < 0)
+		fd = sceIoOpen(TAI_UR0, SCE_O_RDONLY, 0);
+	known = 0;
+	if (fd < 0)
+		return false;
+	char buf[256];
+	bool line_start = true, comment = false;
+	int matched = 0;
+	while (!known) {
+		int got = sceIoRead(fd, buf, sizeof(buf));
+		if (got <= 0)
+			break;
+		for (int i = 0; i < got && !known; i++) {
+			int c = lower((unsigned char)buf[i]);
+			if (c == '\n' || c == '\r') {
+				line_start = true;
+				comment = false;
+				matched = 0;
+				continue;
+			}
+			if (line_start && (c == ' ' || c == '\t'))
+				continue;
+			if (line_start) {
+				line_start = false;
+				comment = c == '#';
+			}
+			if (comment)
+				continue;
+			if (c == needle[matched])
+				matched++;
+			else
+				matched = c == needle[0] ? 1 : 0;
+			if (matched == need)
+				known = 1;
+		}
+	}
+	sceIoClose(fd);
+	return known != 0;
 }
 
 void tai_reload_check(void) {
