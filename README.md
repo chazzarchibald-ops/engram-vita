@@ -2,7 +2,7 @@
 
 ![A PS Vita home screen on a custom theme, its icons laid out in 3D by Engram's Icon Placement](screenshots/home-screen.png)
 
-Engram is a set of tweaks for the PS Vita's home screen, lock screen and quick menu, set in **Settings → System → Engram**. Its settings are grouped by category: **Live Area**, **Lock Screen**, **Quick Menu** and **System**, which holds **Loading Animations** and **Fonts**. It runs on retail firmware **3.60** and **3.65** with taiHEN (HENkaku Ensō).
+Engram is a set of tweaks for the PS Vita's home screen, lock screen and quick menu, set in **Settings → System → Engram** (or in **Settings → Tweaks Reborn** with [Tweaks Reborn](https://github.com/chazzarchibald-ops/vita-tweaks-reborn)). Its settings are grouped by category: **Live Area**, **Lock Screen**, **Quick Menu** and **System**, which holds **Loading Animations** and **Fonts**. It runs on retail firmware **3.60** and **3.65** with taiHEN (HENkaku Ensō).
 
 **Live Area** has four tweaks:
 
@@ -59,6 +59,59 @@ Settings > System > Engram
       About Fonts
   Credits
 ```
+
+## Screenshots
+
+These are from 2.0 on a 3.65 Vita, with Engram's settings in Righteous, a font set with Engram's own **Fonts**.
+
+### Lock screen
+
+| Engram Music Player | Fluid |
+|---|---|
+| ![The lock screen while the Music app plays: a coverflow of covers on the left with City of Tears in front, the song's title, a seek bar and previous, pause and next buttons, the clock on the right, everything coloured purple from the cover, and a coloured wave along the bottom](screenshots/music-player.png) | ![The lock screen with rainbow smoke swirling behind the date and clock, over a theme's PlayStation logo](screenshots/fluid.jpg) |
+| **Engram Music Player** while the Music app plays. The songs' covers are in a coverflow on the left: swipe it to change song, or use the previous, pause and next buttons and the seek bar under the title. The clock and date move to the right. Color Flow is on **Everything**, so the whole lock screen takes its colours from the cover, and the **Visualizer**'s Wave runs along the bottom with the music. | **Fluid** at HD 320 x 180 in Rainbow: smoke swirls behind the clock wherever you drag your finger, and Idle Puffs keep it moving when you don't. The lock screen still works as usual under your finger. The PlayStation logo and scanlines are the theme's own wallpaper. |
+
+### Quick menu and loading animations
+
+| Quick Menu | Loading Animations |
+|---|---|
+| ![The quick menu coloured purple, with the playing song's cover beside its title and previous, pause and next buttons under the Music slider](screenshots/quick-menu.png) | ![The Trophies app loading, with a small comet circling in the top right corner](screenshots/loading-animation.png) |
+| The **quick menu** with Cover Art, Color Flow and Transparent Background on: the playing song's cover is beside its title, the whole menu is coloured from the cover, and the home screen shows through behind it. | **Loading Animations** work system-wide. Here Trophies is loading, and the **Comet** animation in the top right corner takes the place of the system's ring of balls. The same goes for boot, the LiveArea, "Please wait" boxes and the other system apps. |
+
+### Engram's settings
+
+| Lock Screen | Engram Music Player |
+|---|---|
+| ![The Lock Screen category: Engram Music Player and Fluid](screenshots/settings-lock-screen.png) | ![The Engram Music Player page: Coverflow Music Player, Show When Paused, Keep Playing When Screen Off, Color Flow on Everything, Transparent Background and Music Pulse on Both](screenshots/settings-music-player.png) |
+| The **Lock Screen** category, with a page each for the Engram Music Player and Fluid. | **Engram Music Player:** the coverflow, Show When Paused, Keep Playing When Screen Off (the power button turns the screen off instead of sleeping while music plays), Color Flow (Off, Music Player Only or Everything), Transparent Background and Music Pulse, with more below. |
+
+| Visualizer | Fluid |
+|---|---|
+| ![The Visualizer page: Visualizer on Lock Screen Background, Hide When Silent, Style Wave, Siri Position Middle, Number of Points 6 and Bar Spacing](screenshots/settings-visualizer.png) | ![The Fluid page: Fluid on, Grid Size HD 320 x 180, Colors Rainbow, Changing Colors, Idle Puffs and Fade Short](screenshots/settings-fluid.png) |
+| **Visualizer**, in the music player's settings: where it shows (here the lock screen's background), Hide When Silent, the Style (Wave, Bar, Line, Dot or Siri) and each style's own settings, with Color, Opacity, Water Level and Gain below. | **Fluid:** the switch, Grid Size (48 x 27 up to HD 320 x 180), Colors (Rainbow, Ocean, Ember or Smoke), Changing Colors, Idle Puffs and Fade, with Frame Rate, React to Music and While a Game Runs below. |
+
+| Quick Menu | System |
+|---|---|
+| ![The Quick Menu category: Cover Art, Color Flow and Transparent Background, all on](screenshots/settings-quick-menu.png) | ![The System category: Loading Animations and Fonts](screenshots/settings-system.png) |
+| The **Quick Menu** category: Cover Art, Color Flow and Transparent Background. | The **System** category, with Loading Animations and Fonts. |
+
+| Loading Animations | |
+|---|---|
+| ![The Loading Animations page: Loading Animations on, Animation Comet and Speed Normal](screenshots/settings-loading-animations.png) | **Loading Animations:** the switch, the Animation (Orbit, Comet, Bounce, Ripple, Atom, Equalizer, Flip or Grid) and its Speed. |
+
+### With Tweaks Reborn
+
+With [Tweaks Reborn](https://github.com/chazzarchibald-ops/vita-tweaks-reborn) installed, Engram's page is in its menu instead of in System.
+
+| Settings | Tweaks Reborn |
+|---|---|
+| ![The Settings app's main list: Flight Mode, HENkaku Settings, Tweaks Reborn, Network and PlayStation Network](screenshots/settings-tweaks-reborn-row.png) | ![The Tweaks Reborn menu: Engram 2.0, Wi-Fi Turbo, YAMT, Bluetooth Turbo and Tweaks Reborn Settings](screenshots/tweaks-reborn.png) |
+| Tweaks Reborn's row in **Settings**, straight under HENkaku Settings. | **Tweaks Reborn** lists Engram 2.0 with the other plugins' pages: Wi-Fi Turbo, YAMT and Bluetooth Turbo. |
+
+| Tweaks Reborn Settings | Icons |
+|---|---|
+| ![Tweaks Reborn Settings: Write Log, Reorder Page Replacers, Plugins in Settings, Icons and taiHEN Plugins](screenshots/tweaks-reborn-settings.png) | ![The icon choices for Engram 2.0's row: The plugin's own, Spanner (HENkaku's), Rows, Gather, Sliders and Plug](screenshots/tweaks-reborn-icons.png) |
+| **Tweaks Reborn Settings:** Write Log, Reorder Page Replacers, Plugins in Settings (which pages it lists), Icons and taiHEN Plugins. | **Icons** for Engram 2.0's row: the plugin's own, HENkaku's spanner, Rows, Gather, Sliders, Plug and more. |
 
 ## What's new in 2.0
 
