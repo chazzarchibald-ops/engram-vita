@@ -97,7 +97,7 @@ These are from 2.0 on a 3.65 Vita, with Engram's settings in Righteous, a font s
 
 ## What's new in 2.0
 
-2.0 is a **pre-release** for now. Everything since 1.6:
+Everything since 1.6:
 
 **New**
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0 (pre-release)
+## 2.0
 
 2.0 adds two new categories, **Lock Screen** and **Quick Menu**, a **System** category with **Loading Animations**, and a kernel plugin, `engram_kernel.skprx`, that some of them need. It's officially supported on retail **3.60** as well as 3.65.
 
