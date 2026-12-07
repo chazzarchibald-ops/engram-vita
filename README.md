@@ -27,10 +27,6 @@ Some of these need Engram's kernel plugin, `engram_kernel.skprx`: music with the
 |---|---|
 | ![Swiping from the home screen to Engram Installer's page, the two turning like the sides of a cube](screenshots/app-page-animation.png) | ![An open folder, Extras, with its icons laid out on a sphere](screenshots/folder-sphere.png) |
 
-| Engram in Settings | Live Area | Fonts |
-|---|---|---|
-| ![Engram 1.6's page in Settings: the Engram and Logging switches, the Live Area and Fonts categories, and the credits](screenshots/engram.png) | ![The Live Area category: Scroll Animations, Motion Depth, Icon Placement and App Page Animation](screenshots/live-area.png) | ![The Fonts category: a font each for the Live Area, the lock screen, the status bar and notifications, the boot warning and the quick menu](screenshots/fonts.png) |
-
 ```text
 Settings > System > Engram
   Engram                switch: on unless the failsafe (or you) turned Engram off
@@ -98,20 +94,6 @@ These are from 2.0 on a 3.65 Vita, with Engram's settings in Righteous, a font s
 | Loading Animations | |
 |---|---|
 | ![The Loading Animations page: Loading Animations on, Animation Comet and Speed Normal](screenshots/settings-loading-animations.png) | **Loading Animations:** the switch, the Animation (Orbit, Comet, Bounce, Ripple, Atom, Equalizer, Flip or Grid) and its Speed. |
-
-### With Tweaks Reborn
-
-With [Tweaks Reborn](https://github.com/chazzarchibald-ops/vita-tweaks-reborn) installed, Engram's page is in its menu instead of in System.
-
-| Settings | Tweaks Reborn |
-|---|---|
-| ![The Settings app's main list: Flight Mode, HENkaku Settings, Tweaks Reborn, Network and PlayStation Network](screenshots/settings-tweaks-reborn-row.png) | ![The Tweaks Reborn menu: Engram 2.0, Wi-Fi Turbo, YAMT, Bluetooth Turbo and Tweaks Reborn Settings](screenshots/tweaks-reborn.png) |
-| Tweaks Reborn's row in **Settings**, straight under HENkaku Settings. | **Tweaks Reborn** lists Engram 2.0 with the other plugins' pages: Wi-Fi Turbo, YAMT and Bluetooth Turbo. |
-
-| Tweaks Reborn Settings | Icons |
-|---|---|
-| ![Tweaks Reborn Settings: Write Log, Reorder Page Replacers, Plugins in Settings, Icons and taiHEN Plugins](screenshots/tweaks-reborn-settings.png) | ![The icon choices for Engram 2.0's row: The plugin's own, Spanner (HENkaku's), Rows, Gather, Sliders and Plug](screenshots/tweaks-reborn-icons.png) |
-| **Tweaks Reborn Settings:** Write Log, Reorder Page Replacers, Plugins in Settings (which pages it lists), Icons and taiHEN Plugins. | **Icons** for Engram 2.0's row: the plugin's own, HENkaku's spanner, Rows, Gather, Sliders, Plug and more. |
 
 ## What's new in 2.0
 
