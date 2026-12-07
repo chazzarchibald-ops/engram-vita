@@ -393,7 +393,10 @@ Settings are saved to `ur0:data/engram/config.txt`, and the home screen picks up
 
 ## Engram Installer
 
-![Engram Installer's page on the home screen](screenshots/installer-livearea.png)
+| LiveArea | Download fonts |
+|---|---|
+| ![Engram Installer's LiveArea: the Engram Installer title, "Home screen and lock screen tweaks for the PS Vita", a What's in 2.0 paragraph, the Start gate, and a fan of cards for Fonts, Visualizer, Fluid, Coverflow and Animations](screenshots/installer-livearea-2.0.png) | ![Download fonts filtered to the Display category: 474 of 1,961 families, cards for Black Ops One, Lobster Two, Changa One, Bungee, Alfa Slab One and Baloo 2, each sampled in its own letters, with an A to Z rail on the left](screenshots/installer-download-fonts.png) |
+| The installer's **LiveArea** in 2.0: what's in 2.0 on the left, the Start gate in the middle, and a fan of cards for Engram's new features (Fonts, the Visualizer, Fluid, the Coverflow player and Loading Animations) along the bottom. The buttons along the top are the system's own. | **Download fonts**, filtered to the Display category: 474 of Google Fonts' 1,961 families, each card sampled in its own letters (here, the font's name). The chips sort and filter by popularity, category and language and change the sample, the rail on the left jumps to a letter, and choosing a card opens its page, where **Download to Engram** puts it in Engram's fonts folder. The bottom bar counts the fonts already in Engram's folder. |
 
 `engram_installer.vpk` is an app that does the installing for you. Its menu:
 
