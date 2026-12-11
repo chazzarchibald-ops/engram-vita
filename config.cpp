@@ -108,13 +108,22 @@ static bool log_enabled(void) {
 // waits up to about 50 ms for the other, then writes anyway.
 static volatile int log_busy;
 
+// Each line starts with the system's time since boot in ms, the clock the
+// kernel plugin's log uses, so the two logs line up (it stands still while
+// the console sleeps). A line's leading newlines (the "== Engram" headers)
+// come before it.
 void log_line(const char *fmt, ...) {
 	if (!log_enabled())
 		return;
-	char line[256];
+	char line[288];
+	int nl = 0;
+	while (fmt[nl] == '\n' && nl < 4)
+		line[nl++] = '\n';
+	int at = nl + sceClibSnprintf(line + nl, sizeof(line) - nl, "%u ms: ",
+	                              (unsigned)(sceKernelGetSystemTimeWide() / 1000));
 	va_list args;
 	va_start(args, fmt);
-	sceClibVsnprintf(line, sizeof(line), fmt, args);
+	sceClibVsnprintf(line + at, sizeof(line) - at, fmt + nl, args);
 	va_end(args);
 
 	bool locked = false;
@@ -127,6 +136,81 @@ void log_line(const char *fmt, ...) {
 	}
 	if (locked)
 		__sync_lock_release(&log_busy);
+}
+
+// Which of two file times is later: <0, 0 or >0.
+static int time_cmp(const SceDateTime *a, const SceDateTime *b) {
+	int av[7] = {a->year, a->month, a->day, a->hour, a->minute, a->second, (int)a->microsecond};
+	int bv[7] = {b->year, b->month, b->day, b->hour, b->minute, b->second, (int)b->microsecond};
+	for (int i = 0; i < 7; i++)
+		if (av[i] != bv[i])
+			return av[i] < bv[i] ? -1 : 1;
+	return 0;
+}
+
+bool font_home_path(const char *file, char *out, int len, unsigned *size) {
+	char full[128];
+	sceClibSnprintf(full, sizeof(full), FONT_DIR "/%s", file);
+	sceClibSnprintf(out, len, FONT_TRIM_DIR "/%s", file);
+	SceIoStat t, f;
+	sceClibMemset(&t, 0, sizeof(t));
+	sceClibMemset(&f, 0, sizeof(f));
+	int tr = sceIoGetstat(out, &t), fr = sceIoGetstat(full, &f);
+	bool trimmed = tr >= 0 && t.st_size > 0;
+	bool have = fr >= 0;
+	int cmp = trimmed && have ? time_cmp(&t.st_mtime, &f.st_mtime) : 0;
+	log_line("font path: %s: copy 0x%08X, %u bytes, %04u-%02u-%02u %02u:%02u:%02u; font 0x%08X, %u bytes, "
+	         "%04u-%02u-%02u %02u:%02u:%02u; cmp %d\n",
+	         file, (unsigned)tr, (unsigned)t.st_size, t.st_mtime.year, t.st_mtime.month, t.st_mtime.day,
+	         t.st_mtime.hour, t.st_mtime.minute, t.st_mtime.second, (unsigned)fr, (unsigned)f.st_size,
+	         f.st_mtime.year, f.st_mtime.month, f.st_mtime.day, f.st_mtime.hour, f.st_mtime.minute,
+	         f.st_mtime.second, cmp);
+	// A copy older than its font is from a font of that name before: the whole one, till the installer runs.
+	if (cmp < 0)
+		trimmed = false;
+	if (!trimmed)
+		sceClibSnprintf(out, len, "%s", full);
+	if (size)
+		*size = trimmed ? (unsigned)t.st_size : have ? (unsigned)f.st_size : 0;
+	return trimmed;
+}
+
+const char *home_file_font(const Config *c, unsigned *total) {
+	static char names[1 + PLACE_COUNT][FONT_NAME_MAX];
+	unsigned sizes[1 + PLACE_COUNT];
+	int n = 0;
+	unsigned sum = 0;
+	for (int i = -1; i < PLACE_COUNT; i++) {
+		// The boot warning's is freed after it shows, and the keyboard's isn't SceShell's text.
+		if (i == PLACE_WARNING || i == PLACE_KEYBOARD)
+			continue;
+		const char *file = i < 0 ? c->font_file : font_for_place(c, i);
+		if (!file || !file[0])
+			continue;
+		bool seen = false;
+		for (int k = 0; k < n && !seen; k++)
+			seen = str_eq(names[k], file);
+		if (seen)
+			continue;
+		char path[128];
+		unsigned size = 0;
+		font_home_path(file, path, sizeof(path), &size);
+		if (!size || size > PLACE_FONT_MAX) // missing, or too big for any place: left out anyway
+			continue;
+		sceClibStrncpy(names[n], file, FONT_NAME_MAX - 1);
+		names[n][FONT_NAME_MAX - 1] = '\0';
+		sizes[n++] = size;
+		sum += size;
+	}
+	if (total)
+		*total = sum;
+	if (!n)
+		return "";
+	int big = 0;
+	for (int k = 1; k < n; k++)
+		if (sizes[k] > sizes[big])
+			big = k;
+	return names[big];
 }
 
 bool file_exists(const char *path) {

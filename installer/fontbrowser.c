@@ -1,6 +1,7 @@
 #include "fontbrowser.h"
 
 #include <psp2/ctrl.h>
+#include <psp2/io/stat.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +9,7 @@
 #include <strings.h>
 
 #include "gcatalog.h"
+#include "fonttrim.h"
 #include "gfonts.h"
 #include "gfx.h"
 #include "tap.h"
@@ -1129,21 +1131,45 @@ static void render_family(void) {
 	}
 	// where Engram can use it, once its size is known
 	y += 6;
-	char where[96];
+	char where[192];
 	uint32_t color = COLOR_DIM;
+	// The home and lock screens' copy, trimmed to its Latin letters (fonttrim.h).
+	int home = 0;
+	if (info.installed) {
+		char trim[160];
+		snprintf(trim, sizeof(trim), FONT_TRIM_DIR "/%s", info.file);
+		SceIoStat st;
+		if (sceIoGetstat(trim, &st) >= 0)
+			home = (int)st.st_size;
+	}
 	if (info.size) {
-		char size[16];
+		char size[16], hsize[16];
 		size_text(info.size, size, sizeof(size));
-		if (info.size <= GFONT_SHELL_MAX)
+		int h = home ? home : info.size;
+		size_text(h, hsize, sizeof(hsize));
+		if (info.size <= GFONT_LIVE_AREA_MAX)
 			snprintf(where, sizeof(where), "%s: for the home and lock screens, apps and the keyboard", size),
 			    color = COLOR_GOOD;
+		else if (!info.installed)
+			snprintf(where, sizeof(where), "%s: trimmed to its Latin letters for the home and lock screens as it "
+			         "downloads, whole for apps and the keyboard", size),
+			    color = COLOR_GOOD;
+		else if (home && h <= GFONT_LIVE_AREA_MAX)
+			snprintf(where, sizeof(where), "%s, %s trimmed: for the home and lock screens (Latin letters), apps and "
+			         "the keyboard", size, hsize),
+			    color = COLOR_GOOD;
+		else if (h <= GFONT_SHELL_MAX)
+			snprintf(where, sizeof(where), "%s%s%s%s: one big home screen font at a time, apps and the keyboard",
+			         size, home ? ", " : "", home ? hsize : "", home ? " trimmed" : ""),
+			    color = COLOR_GOOD;
 		else
-			snprintf(where, sizeof(where), "%s: for apps and the keyboard (the home and lock screens take up to 1 MB)",
+			snprintf(where, sizeof(where), "%s: for apps and the keyboard (the home and lock screens take up to 512 KB)",
 			         size),
 			    color = COLOR_WARN;
 	} else if (catalog_is_big(f)) {
-		snprintf(where, sizeof(where), "Several MB: for apps and the keyboard (the home and lock screens take up to 1 MB)");
-		color = COLOR_WARN;
+		snprintf(where, sizeof(where), "Several MB: whole for apps and the keyboard, its Latin letters for the home and "
+		         "lock screens");
+		color = COLOR_GOOD;
 	} else {
 		snprintf(where, sizeof(where), "Its size shows with its preview.");
 	}

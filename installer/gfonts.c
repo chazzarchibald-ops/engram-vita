@@ -1,4 +1,5 @@
 #include "gfonts.h"
+#include "fonttrim.h"
 
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
@@ -441,9 +442,24 @@ bool gfonts_install(const CatFont *f, UpdateSay say) {
 	}
 	gfonts_recount();
 	say(SAY_GOOD, false, "Added %s to Engram's fonts.", file);
-	if (len > GFONT_SHELL_MAX)
-		say(SAY_TEXT, false, "It's over 1 MB, so choose it for apps or the keyboard: the home and lock screens "
-		                     "take fonts up to 1 MB.");
+	// The home and lock screens' copy: its Latin letters only (fonttrim.h).
+	int home = len, trimmed = 0;
+	char why[96] = "";
+	int tr = len > GFONT_LIVE_AREA_MAX ? font_trim_file(file, &trimmed, why, sizeof(why)) : TRIM_WHOLE;
+	if (tr == TRIM_DONE) {
+		home = trimmed;
+		say(SAY_TEXT, false, "Trimmed to its Latin letters for the home and lock screens: %d KB (apps and the "
+		                     "keyboard get the whole font).", (trimmed + 1023) / 1024);
+	} else if (len > GFONT_LIVE_AREA_MAX) {
+		say(SAY_DIM, false, "Not trimmed for the home screen: %s.", why);
+	}
+	if (home > GFONT_SHELL_MAX)
+		say(SAY_TEXT, false, "It's over 512 KB, so choose it for apps or the keyboard: the home and lock screens "
+		                     "take fonts up to 512 KB.");
+	else if (home > GFONT_LIVE_AREA_MAX)
+		say(SAY_TEXT, false, "It's over 64 KB: the home screen takes one font that big at a time (the Live Area's, "
+		                     "or a place's, shared by any on the same font). Choose it in Settings > System > "
+		                     "Engram > Font.");
 	else
 		say(SAY_TEXT, false, "Choose it in Settings > System > Engram > Font.");
 	if (folder_count > GFONT_LIST_MAX)
@@ -457,6 +473,9 @@ bool gfonts_remove(const CatFont *f, UpdateSay say) {
 	catalog_file_name(f, file, sizeof(file));
 	snprintf(path, sizeof(path), GFONT_DIR "/%s", file);
 	int res = sceIoRemove(path);
+	char trim[160];
+	snprintf(trim, sizeof(trim), FONT_TRIM_DIR "/%s", file);
+	sceIoRemove(trim); // its home screen copy
 	gfonts_recount();
 	if (res < 0) {
 		say(SAY_BAD, false, "Couldn't delete %s (0x%08X).", path, (unsigned)res);

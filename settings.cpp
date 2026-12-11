@@ -57,7 +57,29 @@ static Config cfg;
 #define FONT_LIST_MAX 40
 static char font_files[FONT_LIST_MAX][FONT_NAME_MAX];
 static unsigned font_sizes[FONT_LIST_MAX];
-static char place_names[FONT_LIST_MAX][FONT_NAME_MAX + 12]; // with " (too big)" past PLACE_FONT_MAX
+// What the home screen reads of each: the installer's trimmed copy when there
+// is one (FONT_TRIM_DIR, font_home_path), else the font.
+static unsigned home_sizes[FONT_LIST_MAX];
+static bool home_trimmed[FONT_LIST_MAX];
+// The lists' names, with each font's size and a mark: the Live Area's and a
+// place's "too big" past PLACE_FONT_MAX and "big: one place" past
+// PLACE_MEMORY_MAX (only one font that big is opened from its file, the Live
+// Area's first: shell.cpp, shell_live_area_file). The keyboard's and the apps'
+// have the size alone: the keyboard takes up to 8 MB (keys.cpp), apps 12 MB.
+// The boot warning's has the size alone up to PLACE_FONT_MAX: its font is read
+// in for the warning and freed after (shell.cpp, place_temp_step).
+#define FONT_MARK_MAX 36 // " (1023 KB trimmed, big: one place)"
+static char place_names[FONT_LIST_MAX][FONT_NAME_MAX + FONT_MARK_MAX];
+static char sized_names[FONT_LIST_MAX][FONT_NAME_MAX + FONT_MARK_MAX];
+
+// A font's size as the lists show it: "157 KB", or "3.2 MB" from 1 MB.
+static void size_text(unsigned bytes, char *out, int len) {
+	if (bytes < 1024 * 1024)
+		sceClibSnprintf(out, len, "%u KB", (bytes + 1023) / 1024);
+	else
+		sceClibSnprintf(out, len, "%u.%u MB", bytes / (1024 * 1024),
+		                (unsigned)((unsigned long long)bytes * 10 / (1024 * 1024) % 10));
+}
 static int font_count;
 
 static void list_fonts(void) {
@@ -95,9 +117,21 @@ static void list_fonts(void) {
 			font_sizes[j - 1] = font_sizes[j];
 			font_sizes[j] = ts;
 		}
-	for (int i = 0; i < font_count; i++)
-		sceClibSnprintf(place_names[i], sizeof(place_names[i]), "%s%s", font_files[i],
-		                font_sizes[i] > PLACE_FONT_MAX ? " (too big)" : "");
+	for (int i = 0; i < font_count; i++) {
+		char size[16], home[16];
+		char path[128];
+		home_trimmed[i] = font_home_path(font_files[i], path, sizeof(path), &home_sizes[i]);
+		if (!home_sizes[i])
+			home_sizes[i] = font_sizes[i];
+		size_text(font_sizes[i], size, sizeof(size));
+		size_text(home_sizes[i], home, sizeof(home));
+		sceClibSnprintf(place_names[i], sizeof(place_names[i]), "%s (%s%s%s)", font_files[i], home,
+		                home_trimmed[i] ? " trimmed" : "",
+		                home_sizes[i] > PLACE_FONT_MAX     ? ", too big"
+		                : home_sizes[i] > PLACE_MEMORY_MAX ? ", big: one place"
+		                                                   : "");
+		sceClibSnprintf(sized_names[i], sizeof(sized_names[i]), "%s (%s)", font_files[i], size);
+	}
 	log_line("fonts: %d in %s\n", font_count, FONT_DIR);
 }
 
@@ -723,11 +757,20 @@ static const char *title_for(const char *key) {
 	return NULL;
 }
 
-#define PLACE_SIZE_NOTE "Fonts marked too big (over 1 MB) are left out: the Live Area hasn't the memory."
+#define PLACE_SIZE_NOTE                                                                                     \
+	"Fonts marked too big (over 512 KB) aren't used. The biggest of the Live Area, lock screen, status "    \
+	"bar and quick menu fonts is opened from its file; the others share 96 KB of memory. A font that "      \
+	"doesn't fit shows as the system font. See About Fonts."
+#define WARNING_SIZE_NOTE                                                                                   \
+	"Its font can be up to 512 KB: it's read into memory for the seconds the warning shows, and freed "    \
+	"after. Fonts marked too big aren't used. See About Fonts."
+#define LIVE_AREA_SIZE_NOTE                                                                                 \
+	"Fonts marked too big (over 512 KB) aren't used: the system font shows. If it's the biggest of the "    \
+	"home screen's fonts, it's opened from its file: see About Fonts."
 // What a place shows where its own font doesn't: SceShell's base font (font.cpp, font_shell).
 #define PLACE_BASE_NOTE                                                                                     \
-	"Letters it doesn't have come from the Live Area font, and so does all of it on System Font or Same as " \
-	"Live Area (the system font while the Live Area is on System Font)."
+	"System Font is the system's own font, and Same as Live Area follows the Live Area font. Letters a "     \
+	"font doesn't have come from the Live Area font."
 #define CRASH_GUARD_HINT "Engram turned itself off after two boots in a row that didn't finish. Turn this on, then restart, to try again."
 
 static const char *hint_for(const char *key) {
@@ -786,7 +829,9 @@ static const char *hint_for(const char *key) {
 	if (str_eq(key, KEY_FLUID_LOCK_GRID))
 		return "How fine the smoke is. The HD sizes keep the swirling at 64 x 36 and draw the color much finer, "
 		       "worked out on three cores, as the iOS tweaks do. 320 x 180 is a stress test. If one "
-		       "is too big for the memory there is, the next size down is used.";
+		       "is too big for the memory there is, the next size down that fits is used. The home "
+		       "screen's fonts share that memory, so with several custom fonts loaded and memory tight, "
+		       "the smoke may come out a size smaller.";
 	if (str_eq(key, KEY_FLUID_LOCK_COLORS))
 		return "Rainbow: every color. Ocean: blues and greens. Ember: reds and oranges. Smoke: white.";
 	if (str_eq(key, KEY_FLUID_LOCK_SHIFT))
@@ -873,10 +918,10 @@ static const char *hint_for(const char *key) {
 	if (str_eq(key, KEY_APP_ENABLED))
 		return "Animate an app's page as you swipe left and right between the home screen and the apps you've opened.";
 	if (str_eq(key, KEY_FONT))
-		return "The home screen's font: the Live Area, its folders and the apps' LiveArea pages, its dialogs and "
-		       "keyboard, and the lock screen, status bar, boot warning and quick menu unless you give them a font "
-		       "of their own. Apps keep theirs. Letters it doesn't have show as blanks. Restart the Vita to apply. "
-		       PLACE_SIZE_NOTE;
+		return "The Live Area's font: the home screen, its folders and the apps' LiveArea pages, and its "
+		       "dialogs. The lock screen, status bar, boot warning and quick menu keep the system font unless you "
+		       "set them to Same as Live Area or a font of their own. Apps keep theirs. Letters it doesn't have "
+		       "show as blanks. Restart the Vita to apply. " LIVE_AREA_SIZE_NOTE;
 	if (font_app_key(key) >= 0)
 		return "This app's font. Same as Live Area follows the Live Area font. Applies the next time the app "
 		       "starts. Engram adds its line for the app to taiHEN's config.txt, and takes it out again on System "
@@ -889,7 +934,7 @@ static const char *hint_for(const char *key) {
 		       "notifications. " PLACE_BASE_NOTE " Restart the Vita to apply. " PLACE_SIZE_NOTE;
 	if (place_key(key) == PLACE_WARNING)
 		return "The font for the warning the Vita shows as it starts, before the lock screen. " PLACE_BASE_NOTE
-		       " Restart the Vita to see it. " PLACE_SIZE_NOTE;
+		       " Restart the Vita to see it. " WARNING_SIZE_NOTE;
 	if (place_key(key) == PLACE_QUICK)
 		return "The font for the quick menu you open by holding the PS button. " PLACE_BASE_NOTE
 		       " Restart the Vita to apply. " PLACE_SIZE_NOTE;
@@ -960,7 +1005,14 @@ static const char *item_text(const char *id) {
 			while (n[digits] >= '0' && n[digits] <= '9' && digits < 3)
 				value = value * 10 + (n[digits++] - '0');
 			if (digits > 0 && !n[digits] && value <= font_count + 1)
-				return value == 0 ? "System Font" : value == 1 ? "Same as Live Area" : place_names[value - 2];
+				return value == 0                ? "System Font"
+				       : value == 1              ? "Same as Live Area"
+				       : place == PLACE_KEYBOARD ? sized_names[value - 2]
+				       // The boot warning's is freed after: up to PLACE_FONT_MAX, never "big: one place"
+				       // (its trimmed size when that's unmarked, else the whole font's).
+				       : place == PLACE_WARNING && home_sizes[value - 2] <= PLACE_MEMORY_MAX ? place_names[value - 2]
+				       : place == PLACE_WARNING && home_sizes[value - 2] <= PLACE_FONT_MAX ? sized_names[value - 2]
+				                                 : place_names[value - 2];
 		}
 	}
 	// An app's list in Font > Apps: fapp<app>x<item>, as choice_index.
@@ -977,7 +1029,7 @@ static const char *item_text(const char *id) {
 			while (n[digits] >= '0' && n[digits] <= '9' && digits < 3)
 				value = value * 10 + (n[digits++] - '0');
 			if (digits > 0 && !n[digits] && value <= font_count + 1)
-				return value == 0 ? "System Font" : value == 1 ? "Same as Live Area" : font_files[value - 2];
+				return value == 0 ? "System Font" : value == 1 ? "Same as Live Area" : sized_names[value - 2];
 		}
 	}
 	// The Live Area list's items: the fonts found, not a fixed list.
@@ -987,7 +1039,7 @@ static const char *item_text(const char *id) {
 		while (n[digits] >= '0' && n[digits] <= '9' && digits < 3)
 			value = value * 10 + (n[digits++] - '0');
 		if (digits > 0 && !n[digits] && value <= font_count)
-			return value == 0 ? "System Font" : place_names[value - 1]; // "(too big)" past 1 MB here too
+			return value == 0 ? "System Font" : place_names[value - 1]; // marked as a place's
 	}
 	for (unsigned l = 0; l < sizeof(LISTS) / sizeof(LISTS[0]); l++) {
 		if (!str_starts(id, LISTS[l].prefix))
@@ -1031,7 +1083,22 @@ static const char *text_for(const char *id) {
 		return "Put .ttf or .otf fonts in ur0:data/engram/fonts. Use a font with your language's letters, or a "
 		       "multi-language one if you use more than one (English and Japanese, say): missing letters show "
 		       "as blanks or boxes. An app's font needs Engram loaded into it: Engram lists itself under the app in "
-		       "taiHEN's config.txt when the app gets a font, and takes itself out on System Font.";
+		       "taiHEN's config.txt when the app gets a font, and takes itself out on System Font. "
+		       "The home screen has little memory to spare, and running out of it crashes the Vita, so its fonts "
+		       "have limits, and the lists show each font's size. The installer trims each font for the home "
+		       "screen: a copy with only its Latin letters (marked trimmed), often a fifth of the size, which the "
+		       "Live Area, lock screen, status bar, boot warning and quick menu read instead. Letters it doesn't "
+		       "have show in the system font; apps and the keyboard get the whole font. Run the installer once "
+		       "after adding fonts another way. The Live Area, lock screen, status bar and quick "
+		       "menu fonts can be up to 512 KB each. The biggest of them is opened from its file, which the home "
+		       "screen holds open, so it takes none of its memory; only one font is. The others are read into "
+		       "memory and share 96 KB (each font once, however many places have it); one that doesn't fit shows "
+		       "the system font. A font over 96 KB (marked big: one place) can only be the one from its file. "
+		       "The boot warning's font "
+		       "can be up to 512 KB: it's read into memory for the seconds the warning shows, and freed after. "
+		       "A font past a limit (marked too big) isn't used, and the system font shows in its place. Fluid "
+		       "shares the same memory, so with several fonts in and memory tight, its smoke may come out a size "
+		       "smaller. Apps take fonts up to 12 MB, and the keyboard up to 8 MB.";
 	if (str_eq(id, "eg_c_text"))
 		return "Engram by badmanwazzy37.";
 	if (str_eq(id, "eg_cs_text"))

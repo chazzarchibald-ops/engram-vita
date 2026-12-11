@@ -2187,17 +2187,54 @@ static struct {
 	// stopped answering).
 	int fam, owner;
 	bool failed;       // its font didn't open: its text goes back to family 0
+	bool sys;          // the system's Latin font (place_system)
+	// The boot warning's font, for the few seconds it shows (place_temp_step):
+	// read into a block of its own past the budget, and freed once the warning
+	// has gone: the font object gets Paf's own font back, the font is closed.
+	bool temp, temp_seen, temp_unpinned, temp_done, temp_hidden, temp_off_pages;
+	uint32_t temp_hidden_at; // frame its scene was first seen hidden after showing
+	SceUID temp_block;
+	uint32_t pin_ctrl;       // the pin's control block
+	ScePvfFontId orig_font;  // the font Paf opened for the object, left open
 	bool swapped;      // font is the place's own
 	bool relayout;     // its texts are being laid out again (place_relayout_step)
 	int relayout_from, relayout_logs;
 	uint32_t relayout_since;
+	// Its font, opened at boot for the swap (place_fonts): ready_tried till used.
+	ScePvfFontId ready;
+	ScePvfError ready_err;
+	const char *ready_how;
+	bool ready_tried;
 } places[PLACE_COUNT];
 
+// The Live Area's font is in (font.cpp, shell_base_font_in): Paf's base font
+// is the Live Area's, and the system's shared fonts are Engram's to open.
+static bool shared_wanted, shared_done;
+static bool la_file; // the Live Area's font is open from its file (shell_live_area_file)
+
+// A place on System Font while the Live Area has a font of its own: the
+// base font is the Live Area's, so the place gets the system's Latin font
+// (scePvfOpenDefaultLatinFontOnSharedMemory), from the system's shared
+// memory: no memory of SceShell's and no file held open. Letters it lacks
+// come from the base font, as with any place font. The Live Area's font is
+// for the Live Area (user, 2026-12-09); Same as Live Area follows it.
+static bool place_system(int p) {
+	if (p == PLACE_KEYBOARD || !shared_wanted)
+		return false;
+	const char *c = cfg.place_font[p];
+	return !c[0] || str_eq(c, FONT_SYSTEM);
+}
+
 // The font file a place has: "" for none of its own. A place on the Live
-// Area's font has nothing to swap: that's the base font already.
+// Area's font has nothing to swap while that's in: it's the base font. If
+// the Live Area's font couldn't be used (too big), the base font is the
+// system's: Same as Live Area follows that, and a place given the same file
+// has it as a place font of its own.
 static const char *place_file(int p) {
+	if (str_eq(cfg.place_font[p], FONT_SAME))
+		return "";
 	const char *file = font_for_place(&cfg, p);
-	return cfg.font_file[0] && str_eq(file, cfg.font_file) ? "" : file;
+	return shared_wanted && cfg.font_file[0] && str_eq(file, cfg.font_file) ? "" : file;
 }
 
 // The system fonts Paf opened for the places' font objects, which the swaps
@@ -2210,6 +2247,8 @@ static const char *place_file(int p) {
 static int left_open_count;
 static int places_ready; // 0 not tried, 1 running, -1 off
 static unsigned early_frames; // Paf's frames before on_frame starts (see early_frame)
+#define PL_TRACE_FRAMES 8      // early frames whose every step is logged (see early_frame)
+#define PL_TRACING (frame == 0 && early_frames <= PL_TRACE_FRAMES)
 
 // SceShell's free memory, in KB: logged as the place fonts load.
 static int free_kb(void) {
@@ -2228,10 +2267,12 @@ static int free_kb(void) {
 // instead of 20 and it crashed on two boots, as with a 1 MB bigger font heap.
 static bool place_check(int p, const char *file) {
 	char path[128];
-	sceClibSnprintf(path, sizeof(path), FONT_DIR "/%s", file);
+	bool trimmed = font_home_path(file, path, sizeof(path), NULL);
 	SceIoStat st;
 	if (sceIoGetstat(path, &st) < 0 || st.st_size <= 0)
 		return false;
+	if (trimmed)
+		log_line("place fonts: %s: its trimmed copy, %u KB\n", file, (unsigned)(st.st_size / 1024));
 	if (st.st_size > PLACE_FONT_MAX) {
 		log_line("place fonts: %s is %u KB, more than the %u KB a place can have: left out\n", file,
 		         (unsigned)(st.st_size / 1024), (unsigned)(PLACE_FONT_MAX / 1024));
@@ -2244,6 +2285,7 @@ static bool place_check(int p, const char *file) {
 static bool place_load(int p, const char *file) {
 	if (places[p].data)
 		return true;
+	bool temp = places[p].temp;
 	// A font another place already has is shared, not loaded again.
 	for (int q = 0; q < PLACE_COUNT; q++)
 		if (q != p && places[q].on && places[q].data && str_eq(place_file(q), file)) {
@@ -2252,12 +2294,19 @@ static bool place_load(int p, const char *file) {
 			return true;
 		}
 	char path[128];
-	sceClibSnprintf(path, sizeof(path), FONT_DIR "/%s", file);
+	font_home_path(file, path, sizeof(path), NULL); // the trimmed copy when there is one
 	SceIoStat st;
 	if (sceIoGetstat(path, &st) < 0 || st.st_size <= 0 || st.st_size > PLACE_FONT_MAX)
 		return false;
 	SceSize size = (SceSize)st.st_size;
-	SceUID block = sceKernelAllocMemBlock("EngramPlaceFont", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+	// All of SceShell's fonts in memory together stay within SHELL_FONT_BUDGET,
+	// but for the boot warning's, which is freed again (place_temp_step).
+	if (!temp && shell_font_bytes + (unsigned)size > SHELL_FONT_BUDGET) {
+		log_line("place fonts: %s (%u KB) would put SceShell's fonts in memory over %u KB: not read in\n", file,
+		         (unsigned)(size / 1024), (unsigned)(SHELL_FONT_BUDGET / 1024));
+		return false;
+	}
+	SceUID block = sceKernelAllocMemBlock(temp ? "EngramWarningFont" : "EngramPlaceFont", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
 	                                      (size + 0xFFF) & ~0xFFFu, NULL);
 	void *data = NULL;
 	if (block < 0 || sceKernelGetMemBlockBase(block, &data) < 0)
@@ -2279,6 +2328,10 @@ static bool place_load(int p, const char *file) {
 	}
 	places[p].data = data;
 	places[p].size = size;
+	if (temp)
+		places[p].temp_block = block;
+	else
+		shell_font_bytes += (unsigned)size;
 	return true;
 }
 
@@ -2305,6 +2358,32 @@ static uint32_t pt_node(uint32_t kind) {
 static uint32_t pt_find(uint32_t kind) {
 	uint32_t node = pt_node(kind);
 	return node ? *(const uint32_t *)(node + 0x10) : 0;
+}
+
+// The font object Paf makes for the Live Area's font opened from its file
+// (Paf's Latin slot path: PAF_KIND_PATH + PAF_LATIN, below).
+#define LA_FILE_KIND 0x20001
+// With the Live Area's font from its file, the boot warning's text waits for
+// Paf to make that object before it moves to the warning's family, at most
+// PL_LA_WAIT early frames. Moved first, its text was laid out in the
+// warning's family before anything in the base font, Paf made the
+// Live Area's object after the swap, and it held the warning's font (the
+// same font ID as Pacifico): the warning showed the Live Area's font, and the
+// Live Area's object was left with a closed font once the warning's went
+// (2026-12-10, two boots of two with the status bar on Poppins; made first,
+// the warning showed Pacifico).
+#define PL_LA_WAIT 20
+static bool la_wait_said;
+static bool place_la_wait(int p) {
+	if (p != PLACE_WARNING || !la_file || frame > 0 || early_frames > PL_LA_WAIT || pt_find(LA_FILE_KIND))
+		return false;
+	if (!la_wait_said) {
+		la_wait_said = true;
+		log_line("place fonts: boot warning waits for the Live Area's font object (from its file) at early frame "
+		         "%u\n",
+		         early_frames);
+	}
+	return true;
 }
 
 // ---- Pinning ----
@@ -2335,6 +2414,18 @@ static void pt_pin(uint32_t node, const char *why) {
 	log_line("place fonts: pinned the font object for kind %X (%08X, font %08X) for %s at frame %u: %d uses\n",
 	         (unsigned)*(const uint32_t *)(node + 0xC), (unsigned)obj, (unsigned)*(const uint32_t *)(obj + 4), why,
 	         (unsigned)frame, uses);
+}
+
+// Takes back the use pt_pin added: the object can be dropped again once
+// nothing else uses it (the cache's own use is always there, so this never
+// takes the count to 0).
+static int pt_unpin(uint32_t ctrl) {
+	for (int i = 0; i < pinned_count; i++)
+		if (pinned[i] == ctrl) {
+			pinned[i] = pinned[--pinned_count];
+			return __atomic_sub_fetch((int *)(ctrl + 4), 1, __ATOMIC_SEQ_CST);
+		}
+	return -1;
 }
 
 // Text that isn't a ui::Text: a widget's draw objects that are graph::TextObj,
@@ -2614,23 +2705,33 @@ static ui::Widget *place_root(int p) {
 	return scene;
 }
 
-// Opens the place's font with Paf's font library, either way round:
+// Opens the place's font with Paf's font library:
 // - up to PL_MEMORY_MAX, read into memory (place_load) and opened from there,
 //   so it holds no file open. A font opened from its file keeps it open, and
 //   with four of them (two of Engram's, two of Paf's system fonts, the Live
 //   Area on System Font), SceShell's FTP server stopped taking connections
-//   on both boots tried, where with two it was fine (2026-11-17);
+//   on both boots tried, where with two it was fine (2026-11-17); with three
+//   of Engram's, the same, and SceShell crashed minutes later (2026-12-09);
 // - bigger, from its file, as Paf opens the family fonts (scePvfOpenUserFile
 //   with the slot's mode, 0 in SceShell; ScePaf 0xE03A3C7C), so it isn't read
 //   into SceShell's memory, which hasn't much to spare either: 735 KB of
-//   place fonts read in crashed it.
-// Each way falls back to the other. A font that opened with an error is
-// closed straight away: it never went near Paf.
-#define PL_MEMORY_MAX (128 * 1024)
+//   place fonts read in crashed it. Only one place has a font from its file
+//   (place_file_owner, chosen in place_fonts); the others' big fonts are left
+//   out.
+// A small one that couldn't be read in is opened from its file, if no place
+// has a font from its file yet. A font that opened with an error is closed
+// straight away: it never went near Paf.
+#define PL_MEMORY_MAX PLACE_MEMORY_MAX
+static int place_file_owner = -1; // the one place with a font opened from its file
+
+// The place's font is the one the home screen opens from its file (home_file_font).
+static bool place_is_file_font(int p) {
+	return shell_file_font[0] && place_file(p)[0] && str_eq(place_file(p), shell_file_font);
+}
 
 static ScePvfFontId place_open_file(int p, void *lib, ScePvfError *err) {
 	static char path[128];
-	sceClibSnprintf(path, sizeof(path), FONT_DIR "/%s", place_file(p));
+	font_home_path(place_file(p), path, sizeof(path), NULL);
 	*err = 0;
 	ScePvfFontId font = scePvfOpenUserFile(lib, path, 0, err);
 	if (font && *err) {
@@ -2655,26 +2756,143 @@ static ScePvfFontId place_open_memory(int p, void *lib, ScePvfError *err) {
 }
 
 static ScePvfFontId place_open(int p, void *lib, ScePvfError *err, const char **how) {
-	bool memory_first = places[p].size <= PL_MEMORY_MAX;
+	if (places[p].sys) {
+		*err = 0;
+		ScePvfFontId font = scePvfOpenDefaultLatinFontOnSharedMemory(lib, err);
+		if (font && *err) {
+			scePvfClose(font);
+			font = NULL;
+		}
+		*how = "(the system's Latin font) from shared memory";
+		return font;
+	}
+	if (places[p].temp) {
+		ScePvfFontId font = place_open_memory(p, lib, err);
+		*how = font ? "from memory, for the warning's few seconds," : "not at all: it couldn't be read into memory";
+		return font;
+	}
+	bool memory_first = places[p].size <= PL_MEMORY_MAX && !place_is_file_font(p);
 	ScePvfFontId font = memory_first ? place_open_memory(p, lib, err) : place_open_file(p, lib, err);
 	*how = memory_first ? "from memory" : "from its file";
 	if (font)
 		return font;
-	font = memory_first ? place_open_file(p, lib, err) : place_open_memory(p, lib, err);
-	*how = memory_first ? "from its file, as it couldn't be read into memory," : "from memory, as its file didn't open,";
-	if (!font)
+	// A small one that couldn't be read in is opened from its file; a big one
+	// whose file didn't open is left out, not read into SceShell's memory
+	// (up to 1 MB, more than SceShell can spare).
+	if (!memory_first) {
+		*how = "not at all: its file didn't open, and it's too big to read into memory";
+		return NULL;
+	}
+	if ((place_file_owner >= 0 && place_file_owner != p) || la_file) {
+		*how = "not at all: it couldn't be read into memory, and the Live Area or another place has the one font "
+		       "from a file";
+		return NULL;
+	}
+	font = place_open_file(p, lib, err);
+	*how = "from its file, as it couldn't be read into memory,";
+	if (font)
+		place_file_owner = p;
+	else
 		*how = "neither from memory nor from its file";
 	return font;
 }
 
-static void place_fonts(void) {
-	// Every frame for the first 2 s, and before on_frame starts (early_frame).
-	if (frame > PL_EARLY && frame % PL_EVERY)
+// The boot warning's font, once the warning's gone (its scene gone or
+// hidden, after it showed): Paf's own font, which Engram left open, goes back
+// into the font object, then the warning's font is closed and its memory
+// freed. Waiting for Paf to drop the object didn't work: Paf only drops
+// unused font objects when its font cache needs room, which it never did, so
+// the 329 KB stayed all session and the wave lost its glass (2026-12-09).
+// Nothing draws in the warning's family once it's gone, and Paf keeps glyphs
+// it has drawn in its own surfaces, not in the font's memory.
+// Gone is its scene out of Paf's on-screen lists as well as the plugin's
+// pages, or hidden for PL_TEMP_GRACE frames. It leaves coldboot_plugin's
+// pages at about frame 38 but stays on screen after (the loading scan found
+// it there), and freed then, the warning showed the Live Area's font
+// (2026-12-10, twice).
+#define PL_TEMP_GRACE 150 // frames, about 5 s
+static void place_temp_step(int p) {
+	if (places[p].temp_done || !places[p].swapped)
 		return;
+	ui::Widget *scene = place_scene(p);
+	bool in_pages = scene != NULL;
+	if (!scene)
+		scene = (ui::Widget *)loading_scene_on_screen(PLACE_DEFS[p].scene);
+	if (!in_pages && scene && !places[p].temp_off_pages) {
+		places[p].temp_off_pages = true;
+		log_line("place fonts: boot warning left its plugin's pages at frame %u, still on screen (%s)\n",
+		         (unsigned)frame, scene->IsVisible() ? "visible" : "hidden");
+	}
+	if (scene && scene->IsVisible()) {
+		places[p].temp_seen = true;
+		places[p].temp_hidden = false;
+		return;
+	}
+	if (!places[p].temp_seen)
+		return;
+	if (scene) {
+		if (!places[p].temp_hidden) {
+			places[p].temp_hidden = true;
+			places[p].temp_hidden_at = frame;
+			log_line("place fonts: boot warning hidden at frame %u: its font stays %u frames, or till its scene "
+			         "goes\n",
+			         (unsigned)frame, (unsigned)PL_TEMP_GRACE);
+		}
+		if (frame - places[p].temp_hidden_at < PL_TEMP_GRACE)
+			return;
+	}
+	log_line("place fonts: boot warning %s at frame %u\n",
+	         scene ? "hidden long enough" : "off the screen", (unsigned)frame);
+	places[p].temp_done = places[p].temp_unpinned = true;
+	uint32_t obj = places[p].obj;
+	uint32_t kind = (uint32_t)(places[p].fam + 0xFFFE);
+	bool held = obj && pt_find(kind) == obj && looks_like_object((void *)obj);
+	const char *how;
+	uint32_t la_obj = pt_find(LA_FILE_KIND);
+	if (la_obj && looks_like_object((void *)la_obj) && *(const ScePvfFontId *)(la_obj + 4) == places[p].font) {
+		log_line("place fonts: boot warning gone at frame %u: the Live Area's font object %08X has its font %p "
+		         "too: kept open, its %u KB not freed\n",
+		         (unsigned)frame, (unsigned)la_obj, places[p].font, (unsigned)(places[p].size / 1024));
+		return;
+	}
+	if (held && *(const ScePvfFontId *)(obj + 4) == places[p].font && places[p].orig_font) {
+		*(ScePvfFontId *)(obj + 4) = places[p].orig_font;
+		if (left_open_count > 0)
+			left_open_count--;
+		int uses = places[p].pin_ctrl ? pt_unpin(places[p].pin_ctrl) : -1;
+		scePvfClose(places[p].font);
+		log_line("place fonts: boot warning gone at frame %u: font object %08X has Paf's font %p back (%d uses "
+		         "left), %p closed\n",
+		         (unsigned)frame, (unsigned)obj, places[p].orig_font, uses, places[p].font);
+		how = "its font closed";
+	} else if (!held) {
+		how = "Paf had dropped its font object, which closed the font";
+	} else {
+		// Something else has the object's font: the memory stays, as it may be read.
+		log_line("place fonts: boot warning gone at frame %u: font object %08X has font %p, not %p: its memory "
+		         "stays\n",
+		         (unsigned)frame, (unsigned)obj, *(const ScePvfFontId *)(obj + 4), places[p].font);
+		return;
+	}
+	places[p].font = NULL;
+	places[p].on = false;
+	places[p].data = NULL;
+	int rc = places[p].temp_block >= 0 ? sceKernelFreeMemBlock(places[p].temp_block) : -1;
+	places[p].temp_block = -1;
+	log_line("place fonts: boot warning: %s: %u KB freed (0x%08X), %d KB free\n", how,
+	         (unsigned)(places[p].size / 1024), (unsigned)rc, free_kb());
+}
+
+static void live_area_pin_step(void);
+
+static void place_fonts(void) {
+	live_area_pin_step();
+	// Every frame for the first 2 s, and before on_frame starts (early_frame);
+	// then every PL_EVERY, but the lock screen's every frame (below).
 	if (places_ready == 0) {
 		bool any = false;
 		for (int p = 0; p < PLACE_COUNT; p++)
-			if (place_file(p)[0] && p != PLACE_KEYBOARD)
+			if ((place_file(p)[0] && p != PLACE_KEYBOARD) || place_system(p))
 				any = true;
 		if (!any) {
 			places_ready = -1;
@@ -2691,24 +2909,134 @@ static void place_fonts(void) {
 			const char *file = place_file(p);
 			// Keyboard & Keypad isn't text in SceShell: its keys are pictures,
 			// drawn again in its font by engram_kernel.
-			if (!file[0] || p == PLACE_KEYBOARD)
+			if (p == PLACE_KEYBOARD)
 				continue;
+			if (!file[0]) {
+				if (place_system(p)) {
+					places[p].on = places[p].sys = true;
+					log_line("place fonts: %s on the system's font (the Live Area has its own), family %d\n",
+					         PLACE_DEFS[p].what, PLACE_DEFS[p].family);
+				}
+				continue;
+			}
 			places[p].on = place_check(p, file);
 			log_line("place fonts: %s font %s %s (%u bytes), family %d\n", PLACE_DEFS[p].what, file,
 			         places[p].on ? "found" : "missing or too big", (unsigned)places[p].size, PLACE_DEFS[p].family);
+			// A font that can't be had: the system's, if the Live Area has a
+			// font of its own (else the base font is the system's already).
+			if (!places[p].on && shared_wanted)
+				places[p].on = places[p].sys = true;
 		}
-		// Places on the same font: the first one's family for all of them.
+		// The boot warning's font is read into memory, up to PLACE_FONT_MAX,
+		// for the seconds it shows, and freed after (place_temp_step): it
+		// doesn't count against the budget or take the one font from a file.
+		// Not when another place has the same font: that one keeps it.
+		{
+			int w = PLACE_WARNING;
+			bool alone = places[w].on && !places[w].sys;
+			for (int q = 0; q < PLACE_COUNT && alone; q++)
+				if (q != w && places[q].on && !places[q].sys && str_eq(place_file(q), place_file(w)))
+					alone = false;
+			if (alone) {
+				places[w].temp = true;
+				log_line("place fonts: boot warning: %s read into memory for the warning, and freed after\n",
+				         place_file(w));
+			}
+		}
+		// One place with a font from its file: the first, in the order of
+		// PLACE_DEFS (the lock screen first), with a font over PL_MEMORY_MAX
+		// (places on that same file share it). The others' big fonts are left
+		// out: the system's font for them while the Live Area has its own,
+		// else the base font (the system's).
+		for (int p = 0; p < PLACE_COUNT; p++) {
+			if (!places[p].on || places[p].sys || places[p].temp ||
+			    (places[p].size <= PL_MEMORY_MAX && !place_is_file_font(p)))
+				continue;
+			// The Live Area's font from its file is the one (places on it
+			// have nothing to swap: place_file).
+			if (la_file) {
+				log_line("place fonts: %s font %s left out: it's over %u KB, and only one font that big is "
+				         "opened from its file (the Live Area has %s): the system's font instead\n",
+				         PLACE_DEFS[p].what, place_file(p), (unsigned)(PL_MEMORY_MAX / 1024), cfg.font_file);
+				places[p].on = places[p].sys = true;
+				continue;
+			}
+			if (place_file_owner < 0 || str_eq(place_file(place_file_owner), place_file(p))) {
+				if (place_file_owner < 0)
+					place_file_owner = p;
+				continue;
+			}
+			log_line("place fonts: %s font %s left out: it's over %u KB, and only one place has a font that "
+			         "big (the %s has %s)%s\n",
+			         PLACE_DEFS[p].what, place_file(p), (unsigned)(PL_MEMORY_MAX / 1024),
+			         PLACE_DEFS[place_file_owner].what, place_file(place_file_owner),
+			         shared_wanted ? ": the system's font instead" : "");
+			places[p].on = shared_wanted;
+			places[p].sys = shared_wanted;
+		}
+		// The fonts read into memory, decided now in the order of PLACE_DEFS
+		// after the Live Area's (in shell_font_bytes already): one that would
+		// take them over SHELL_FONT_BUDGET is left out here, so it shows the
+		// system's font like any font left out. Left to fail as it opened, its
+		// text went back to the base font, the Live Area's (user test,
+		// 2026-12-10: Righteous for the quick menu showed Press Start 2P).
+		{
+			unsigned planned = shell_font_bytes;
+			for (int p = 0; p < PLACE_COUNT; p++) {
+				if (!places[p].on || places[p].sys || places[p].temp)
+					continue;
+				if (place_is_file_font(p) || places[p].size > PL_MEMORY_MAX ||
+				    (place_file_owner >= 0 && str_eq(place_file(place_file_owner), place_file(p))))
+					continue; // the one from its file
+				bool counted = false;
+				for (int q = 0; q < p && !counted; q++)
+					counted = places[q].on && !places[q].sys && !places[q].temp && str_eq(place_file(q), place_file(p));
+				if (counted)
+					continue; // shares a font read in already
+				if (planned + places[p].size <= SHELL_FONT_BUDGET) {
+					planned += places[p].size;
+					continue;
+				}
+				log_line("place fonts: %s font %s left out: its %u KB would take the fonts in memory over %u KB "
+				         "(%u KB there)%s\n",
+				         PLACE_DEFS[p].what, place_file(p), (unsigned)(places[p].size / 1024),
+				         (unsigned)(SHELL_FONT_BUDGET / 1024), planned / 1024,
+				         shared_wanted ? ": the system's font instead" : "");
+				places[p].on = shared_wanted;
+				places[p].sys = shared_wanted;
+			}
+		}
+		// Places on the same font (or both on the system's): the first one's
+		// family for all of them.
 		for (int p = 0; p < PLACE_COUNT; p++) {
 			places[p].owner = p;
 			places[p].fam = PLACE_DEFS[p].family;
 			for (int q = 0; q < p && places[p].on; q++)
-				if (places[q].on && str_eq(place_file(q), place_file(p))) {
+				if (places[q].on && places[q].sys == places[p].sys &&
+				    (places[p].sys || str_eq(place_file(q), place_file(p)))) {
 					places[p].owner = places[q].owner;
 					places[p].fam = places[q].fam;
 					log_line("place fonts: %s shares %s's font, in family %d\n", PLACE_DEFS[p].what,
 					         PLACE_DEFS[q].what, places[p].fam);
 					break;
 				}
+		}
+		// Each place's font read in and opened now, at boot, so its swap as the
+		// place first shows only puts it in the font object. Read and opened as
+		// the lock screen first came up, it waited on frames SceShell drew every
+		// half second then (the Live Area loading, Fluid starting), and the lock
+		// screen showed the Live Area's font for about 3 s (the user,
+		// 2026-12-10). The boot warning's is opened as it shows, at early frame 3.
+		{
+			void *lib = *(void *const *)paf_pvf_lib;
+			for (int p = 0; p < PLACE_COUNT && looks_like_object(lib); p++) {
+				if (!places[p].on || places[p].temp || places[p].owner != p)
+					continue;
+				places[p].ready = place_open(p, lib, &places[p].ready_err, &places[p].ready_how);
+				places[p].ready_tried = true;
+				log_line("place fonts: %s: its font opened at boot %s: %p (0x%08X)\n", PLACE_DEFS[p].what,
+				         places[p].ready_how, places[p].ready, (unsigned)places[p].ready_err);
+			}
 		}
 		log_line("place fonts: SceShell's free memory %d KB\n", free_kb());
 		places_ready = 1;
@@ -2718,9 +3046,23 @@ static void place_fonts(void) {
 	for (int p = 0; p < PLACE_COUNT; p++) {
 		if (!places[p].on)
 			continue;
+		// The lock screen every frame, so its texts move to its font the frame
+		// after they're made; the others every PL_EVERY.
+		if (frame > PL_EARLY && frame % PL_EVERY && p != PLACE_LOCK)
+			continue;
+		if (places[p].temp && places[p].swapped) {
+			place_temp_step(p);
+			if (places[p].temp_unpinned)
+				continue; // left to Paf: never swapped again
+		}
+		if (place_la_wait(p))
+			continue;
 		ui::Widget *scene = place_root(p);
 		pl_budget = p == PLACE_KEYBOARD ? PL_KEYS_PER_PASS : PL_TEXTS_PER_PASS;
 		if (scene) {
+			if (PL_TRACING)
+				log_line("early frame %u: %s: retag%s\n", early_frames, PLACE_DEFS[p].what,
+				         places[p].relayout ? " and lay out" : "");
 			place_retag(p, scene, 0);
 			place_relayout_step(p, scene);
 		}
@@ -2743,7 +3085,13 @@ static void place_fonts(void) {
 		const char *how = "";
 		if (left_open_count >= PL_LEFT_OPEN)
 			err = -1; // nowhere to keep the system's font: this one keeps it
-		else if (looks_like_object(lib))
+		else if (places[p].ready_tried) {
+			font = places[p].ready; // opened at boot
+			err = places[p].ready_err;
+			how = places[p].ready_how;
+			places[p].ready = NULL;
+			places[p].ready_tried = false;
+		} else if (looks_like_object(lib))
 			font = place_open(p, lib, &err, &how);
 		int relaid = 0;
 		places[p].obj = obj;
@@ -2753,12 +3101,20 @@ static void place_fonts(void) {
 			         (unsigned)err);
 		}
 		if (font && !err) {
+			if (PL_TRACING)
+				log_line("early frame %u: %s: putting font %p in object %08X\n", early_frames, PLACE_DEFS[p].what,
+				         font, (unsigned)obj);
 			*(ScePvfFontId *)(obj + 4) = font;
 			places[p].font = font;
+			places[p].orig_font = was;
 			places[p].swapped = true;
 			uint32_t node = pt_node(kind);
-			if (node && *(const uint32_t *)(node + 0x10) == obj)
+			if (node && *(const uint32_t *)(node + 0x10) == obj) {
 				pt_pin(node, PLACE_DEFS[p].what);
+				places[p].pin_ctrl = *(const uint32_t *)(node + 0x14);
+			}
+			if (PL_TRACING)
+				log_line("early frame %u: %s: laying its texts out again\n", early_frames, PLACE_DEFS[p].what);
 			// The system's font Paf opened for this font object stays open:
 			// Engram closes nothing (see above). Closing it here crashed SceShell
 			// at boot twice, straight after the boot warning's swap (1.1 test,
@@ -2793,6 +3149,17 @@ static void place_fonts(void) {
 	}
 }
 
+// The lock screen's font isn't in its font object yet, or its texts are
+// still being laid out again in it: Fluid's start waits (music.cpp,
+// lock_fluid_frame), as it took SceShell's frames as the lock screen first
+// came up.
+bool lock_font_waiting(void) {
+	const int p = PLACE_LOCK;
+	if (places_ready != 1 || !places[p].on || places[p].failed)
+		return false;
+	return !places[places[p].owner].swapped || places[p].relayout;
+}
+
 // ---- The system's shared fonts, with a Live Area font ----
 //
 // With the Live Area's font in all four of SceShell's language slots, Paf
@@ -2805,7 +3172,7 @@ static void place_fonts(void) {
 // a Live Area font). So Engram opens both itself, on Paf's font library, as
 // soon as Paf has made it, and leaves them open, as Paf does on the system
 // font. Opening is the one font library call Engram makes (Place fonts).
-static bool shared_wanted, shared_done;
+// shared_wanted and shared_done are declared with the places, which use them.
 
 static void open_shared_fonts(void) {
 	if (!shared_wanted || shared_done)
@@ -2870,9 +3237,77 @@ void shell_share_cjk_slots(void) {
 	cjk_wanted = true;
 	share_cjk_slots();
 }
+
+// ---- The Live Area's font from its file ----
+//
+// A Live Area font too big to keep in memory (over SHELL_FONT_BUDGET, up to
+// PLACE_FONT_MAX) goes in Paf's Latin slot as a path, and Paf opens it from
+// its file itself. A slot's path is a string at +0xC (its characters'
+// address, then its length; Paf fills it from defaults, all empty in
+// SceShell, at ScePaf 0xE03A3604: InitParam has no paths). Paf takes a slot's
+// shared font first, then its path (0xE03A3CFE: kind slot + 0x20000), and
+// opens the path with scePvfOpenUserFile and the slot's mode (+0x1C, 0 in
+// SceShell: read from the file as it's drawn; 0xE03A3C3E), as Engram opens a
+// big place font. The Latin slot's shared font (the system's Latin, which
+// Paf opened as it made the slots) is taken out so the path is used; it stays
+// open, at no cost. Only the Latin slot: each slot with a path would be a
+// font object of its own, and the file held open once more. The Japanese
+// slot keeps the system's Japanese font. Its font object is pinned once Paf
+// has made it (live_area_pin_step), so Paf doesn't drop it and open the file
+// again. Set as Paf's Framework is made, before any text is laid out.
+#define PAF_SLOT_PATH 0xC
+#define PAF_SLOT_PATH_LEN 0x10
+#define PAF_KIND_PATH 0x20000
+#define PAF_LATIN 1
+#define LA_PIN_WAIT 3600 // frames, about a minute, before the log says Paf hasn't made it
+static bool la_pinned, la_said; // la_file is with the places
+
+bool shell_live_area_file(const char *path) {
+	if (!paf_slots && !find_paf_font_data()) {
+		log_line("font: SceShell: Paf isn't the 3.60 or 3.65 build this was written for: system font\n");
+		return false;
+	}
+	uint32_t slot = paf_slots + PAF_LATIN * PAF_SLOT_SIZE;
+	const char *was = *(const char *const *)(slot + PAF_SLOT_PATH);
+	if (*(const uint32_t *)(slot + PAF_SLOT_MEMORY) || !looks_like_object((void *)was) || was[0]) {
+		log_line("font: SceShell: Paf's Latin slot already has a font in memory or a path: system font\n");
+		return false;
+	}
+	uint32_t shared = *(const uint32_t *)(slot + PAF_SLOT_SHARED_ID);
+	*(uint32_t *)(slot + PAF_SLOT_PATH_LEN) = (uint32_t)sceClibStrnlen(path, 256);
+	*(const char **)(slot + PAF_SLOT_PATH) = path;
+	*(uint32_t *)(slot + PAF_SLOT_SHARED_ID) = 0;
+	la_file = true;
+	// As with the Live Area's font in memory: places on the same font have
+	// nothing to swap, and System Font places get the system's font. Paf has
+	// the shared fonts open already.
+	shared_wanted = shared_done = true;
+	log_line("font: SceShell: Paf's Latin slot opens %s (its shared font %08X taken out, mode %u)\n", path,
+	         (unsigned)shared, (unsigned)*(const uint32_t *)(slot + 0x1C));
+	return true;
+}
+
+static void live_area_pin_step(void) {
+	if (!la_file || la_pinned)
+		return;
+	uint32_t node = pt_node(PAF_KIND_PATH + PAF_LATIN);
+	if (node) {
+		la_pinned = true;
+		pt_pin(node, "the Live Area");
+		return;
+	}
+	if (!la_said && frame >= LA_PIN_WAIT) {
+		la_said = true;
+		log_line("font: SceShell: Paf hasn't opened the Live Area's font from its file %u frames on\n",
+		         (unsigned)frame);
+	}
+}
 #else
 void shell_base_font_in(void) {}
 void shell_share_cjk_slots(void) {}
+bool shell_live_area_file(const char *) {
+	return false;
+}
 #endif
 
 // ---- Boot warning probe ----
@@ -3336,7 +3771,7 @@ static void animate_app_pages(ui::Scene *scene) {
 	}
 	if (started && app_logs < APP_LOG_LIMIT) {
 		app_logs++;
-		log_line("app pages: swipe at frame %u, strip x %d, %d children, effect %d, fade out %d, in %d, %d pages\\n",
+		log_line("app pages: swipe at frame %u, strip x %d, %d children, effect %d, fade out %d, in %d, %d pages\n",
 		         (unsigned)frame, (int)sx, children, effect, fade_on ? cfg.app_fade_out : 0,
 		         fade_in_on ? cfg.app_fade_in : 0, animated);
 	}
@@ -3459,9 +3894,11 @@ static void on_frame(void *arg) {
 #if ENGRAM_FONT_PROBE
 	font_probe();
 #endif
+	kernel_dark_poll(); // the screen back from the dark: seen now, not at the music thread's next read
 #if ENGRAM_PLACE_FONTS
 	BOOT_STEP("place fonts");
-	place_fonts();
+	if (!engram_dark) // nothing laid out in the dark: caught up as the screen comes back
+		place_fonts();
 #endif
 	BOOT_STEP("music player");
 	music_frame(cfg.music_player != 0, cfg.music_paused != 0, cfg.music_keep != 0, cfg.music_colors,
@@ -3470,7 +3907,8 @@ static void on_frame(void *arg) {
 	BOOT_STEP("quick menu");
 	quickmenu_frame(cfg.qm_cover != 0, cfg.qm_colors != 0, cfg.qm_see_through != 0);
 	BOOT_STEP("loading");
-	loading_frame(cfg.load_on != 0, cfg.load_fx, cfg.load_speed);
+	if (!engram_dark) // no spinners looked for in the dark
+		loading_frame(cfg.load_on != 0, cfg.load_fx, cfg.load_speed);
 	BOOT_STEP("fluid");
 #if ENGRAM_FLUID
 	fluid_frame(&cfg); // the places seen last frame
@@ -3497,7 +3935,9 @@ static void on_frame(void *arg) {
 	// The icons are left as they are, out of sight, and Engram's record of them
 	// is kept, so it picks up where it left off when the home page shows again.
 	if (!stop_requested) {
-		int visible = scene->IsVisible() ? 1 : 0;
+		// The screen off counts as out of sight: Motion Depth's gyroscope
+		// and the icons' work rest the same way.
+		int visible = scene->IsVisible() && !engram_dark ? 1 : 0;
 		if (visible != visible_last && visible_logs < VISIBLE_LOG_LIMIT) {
 			visible_logs++;
 			log_line("home page %s at frame %u\n", visible ? "showing" : "hidden: Engram rests", (unsigned)frame);
@@ -3747,17 +4187,40 @@ done:
 // out once on_frame is running.
 static int early_registered;
 
+// Early boot trace: a crash between the lock screen font's swap at early frame
+// 4 and SceShell's frame callback, in the 2.5 s where Engram logged nothing
+// (all places on Pacifico from its file, the Live Area on the system font;
+// 2026-12-09). Each step of the first PL_TRACE_FRAMES early frames, then one
+// line every PL_TRACE_EVERY, so the log shows whether Engram's code or Paf's
+// drawing after it was running. Each line is a file write, so not every frame.
+#define PL_TRACE_EVERY 30
+static unsigned early_ms(void) {
+	return (unsigned)(sceKernelGetSystemTimeWide() / 1000);
+}
+
 static void early_frame(void *arg) {
 	if (frame > 0 || stop_requested) {
+		log_line("early frames: %u, done (frame %u)\n", early_frames, (unsigned)frame);
 		common::MainThreadCallList::Unregister(early_frame, arg);
 		return;
 	}
 	early_frames++;
+	bool trace = early_frames <= PL_TRACE_FRAMES;
+	if (trace)
+		log_line("early frame %u: start\n", early_frames);
+	else if (early_frames % PL_TRACE_EVERY == 0)
+		log_line("early frame %u\n", early_frames);
 	loading_frame(cfg.load_on != 0, cfg.load_fx, cfg.load_speed); // the spinner after the boot warning
+	if (trace)
+		log_line("early frame %u: loading done\n", early_frames);
 #if ENGRAM_PLACE_FONTS
 	open_shared_fonts();
 	share_cjk_slots();
+	if (trace)
+		log_line("early frame %u: system fonts done\n", early_frames);
 	place_fonts();
+	if (trace)
+		log_line("early frame %u: place fonts done\n", early_frames);
 #endif
 }
 
@@ -3784,6 +4247,61 @@ static SceInt32 sceAVConfigRegisterCallback_patched(SceUID cbid, SceInt32 a2) {
 	return TAI_NEXT(sceAVConfigRegisterCallback_patched, avconfig_ref, cbid, a2);
 }
 
+// ---- SceShell's plugins ----
+//
+// The plugins loaded into SceShell (taiHEN's *main), with the memory each
+// one's code and data take (its segments), for a log sent in with a crash:
+// SceShell runs out of memory at boot on some consoles (#9). Memory a plugin
+// asks for as it runs (blocks, heaps) isn't counted: only what's free is seen
+// ("memory ..." lines). The kernel plugin lists the kernel's in its own log.
+#define SHELL_MODULES_MAX 128
+static SceUID shell_module_ids[SHELL_MODULES_MAX];
+static SceKernelModuleInfo shell_module_info;
+
+static bool path_starts(const char *s, const char *head) {
+	while (*head)
+		if (*s++ != *head++)
+			return false;
+	return true;
+}
+
+static void log_shell_modules(void) {
+	SceSize count = SHELL_MODULES_MAX;
+	int rc = sceKernelGetModuleList(0xFF, shell_module_ids, &count);
+	if (rc < 0) {
+		log_line("plugins: SceShell's module list 0x%08X\n", rc);
+		return;
+	}
+	unsigned system_n = 0, system_kb = 0, plugin_n = 0, plugin_kb = 0;
+	for (SceSize i = 0; i < count && i < SHELL_MODULES_MAX; i++) {
+		sceClibMemset(&shell_module_info, 0, sizeof(shell_module_info));
+		shell_module_info.size = sizeof(shell_module_info);
+		if (sceKernelGetModuleInfo(shell_module_ids[i], &shell_module_info) < 0)
+			continue;
+		unsigned code = 0, data = 0;
+		for (int k = 0; k < 4; k++) {
+			unsigned size = shell_module_info.segments[k].memsz;
+			if (shell_module_info.segments[k].perms & 2) // writable: data (and its zeroed part)
+				data += size;
+			else
+				code += size;
+		}
+		unsigned kb = (code + data + 1023) / 1024;
+		const char *path = shell_module_info.path;
+		if (!path[0] || path_starts(path, "vs0:") || path_starts(path, "os0:")) {
+			system_n++;
+			system_kb += kb;
+			continue;
+		}
+		plugin_n++;
+		plugin_kb += kb;
+		log_line("plugin in SceShell: %s, %u KB (code %u KB, data %u KB) (%s)\n", shell_module_info.module_name, kb,
+		         (code + 1023) / 1024, (data + 1023) / 1024, path);
+	}
+	log_line("plugins in SceShell: %u, %u KB in all; and %u system modules, %u KB\n", plugin_n, plugin_kb, system_n,
+	         system_kb);
+}
+
 // ---- background thread: reloads the config once a second ----
 
 static int poll_thread_entry(SceSize args, void *argp) {
@@ -3795,6 +4313,7 @@ static int poll_thread_entry(SceSize args, void *argp) {
 		if (!first_frame_logged && first_frame_at) {
 			first_frame_logged = true;
 			log_line("first frame ran\n");
+			log_shell_modules();
 		}
 		if (!booting_cleared && first_frame_at && sceKernelGetProcessTimeWide() - first_frame_at > STABLE_US) {
 			sceIoRemove(BOOTING_PATH);
@@ -3906,6 +4425,15 @@ int shell_start(void) {
 	bool fonts = false;
 	for (int p = 0; p < PLACE_COUNT; p++)
 		fonts = fonts || place_file(p)[0];
+	{
+		unsigned total = 0;
+		const char *ff = home_file_font(&cfg, &total);
+		sceClibStrncpy(shell_file_font, ff, sizeof(shell_file_font) - 1);
+		if (ff[0])
+			log_line("fonts: the home screen's fonts come to %u KB: %s, the biggest, is opened from its file, the "
+			         "others read into memory while they fit in %u KB\n",
+			         total / 1024, ff, (unsigned)(SHELL_FONT_BUDGET / 1024));
+	}
 	font_shell(cfg.font_file, fonts);
 #else
 	font_shell(cfg.font_file, false);

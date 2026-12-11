@@ -509,9 +509,28 @@ static uint32_t piece_size[MAX_PIECES];
 static int piece_n;
 static uint32_t block_bytes, heap_bytes;
 
+// On the lock screen, Paf's heap first (heap_first), blocks only if it can't
+// spare the memory: a block Fluid had there was freed as the lock screen went
+// into a gap SceShell had filled around meanwhile, so SceShell's free memory
+// stayed in two pieces, 112 and 80 KB, where it had been one of 208 KB
+// (2026-12-10, free region map; three boots of the last six).
+static bool heap_first;
+
 static void *alloc_piece(uint32_t bytes, bool heap_ok) {
 	if (piece_n >= MAX_PIECES)
 		return NULL;
+	if (heap_ok && heap_first) {
+		void *m = sce_paf_malloc(bytes);
+		if (m) {
+			heap_bytes += bytes;
+			piece_ptr[piece_n] = m;
+			piece_block[piece_n] = -1;
+			piece_size[piece_n] = bytes;
+			piece_n++;
+			sceClibMemset(m, 0, bytes);
+			return m;
+		}
+	}
 	uint32_t rounded = (bytes + 0xFFF) & ~0xFFFu;
 	SceUID b = sceKernelAllocMemBlock("EngramFluid", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, rounded, NULL);
 	void *base = NULL;
@@ -631,6 +650,9 @@ static unsigned heap_pieces_kb(void) {
 
 // What SceShell has spare, to the log, to see how much the Live Area takes
 // and how much is left to work with. SceShell's UI thread only.
+// To see whether a small biggest block is memory used up or memory in
+// pieces, a map of the free regions: docs/shell-memory-map.md in the
+// workspace (taken out 2026-12-10, once it had found Fluid's block).
 void memory_survey(const char *when) {
 	unsigned block = spare_block_kb(), piece = heap_piece_kb(), pieces = heap_pieces_kb();
 	log_line("memory %s: biggest block %u KB; Paf's heap: biggest piece %u KB, %s%u KB in 64 KB pieces\n", when,
@@ -647,15 +669,23 @@ static bool alloc_sim(int grid) {
 	DH = DYE_H[grid];
 	DS = (DW + 2) * (DH + 2);
 	bool heap_ok = cur_place_is_lock();
-	float *f = (float *)alloc_piece(8u * S * 4 + TABLE_BYTES, heap_ok);
-	bool ok = f != NULL;
-	for (int set = 0; set < 2; set++)
-		ok = ok && (dye[set] = (uint32_t *)alloc_piece((uint32_t)DS * 4, heap_ok)) != NULL;
-	if (ok && heap_bytes && !heap_has(HEAP_RESERVE)) {
-		log_line("fluid: colour %dx%d would leave Paf's heap under %u KB in 64 KB pieces\n", DW, DH,
-		         (unsigned)(HEAP_RESERVE / 1024));
-		ok = false;
+	float *f = NULL;
+	bool ok = false;
+	// Paf's heap first, then as before (blocks first) if that leaves it short.
+	for (int pass = heap_ok ? 0 : 1; pass < 2 && !ok; pass++) {
+		free_grid();
+		heap_first = pass == 0;
+		f = (float *)alloc_piece(8u * S * 4 + TABLE_BYTES, heap_ok);
+		ok = f != NULL;
+		for (int set = 0; set < 2; set++)
+			ok = ok && (dye[set] = (uint32_t *)alloc_piece((uint32_t)DS * 4, heap_ok)) != NULL;
+		if (ok && heap_bytes && !heap_has(HEAP_RESERVE)) {
+			log_line("fluid: colour %dx%d would leave Paf's heap under %u KB in 64 KB pieces%s\n", DW, DH,
+			         (unsigned)(HEAP_RESERVE / 1024), pass == 0 ? " with all of it there: blocks first" : "");
+			ok = false;
+		}
 	}
+	heap_first = false;
 	if (!ok) {
 		log_line("fluid: no memory for flow %dx%d, colour %dx%d (had %u KB of blocks, %u KB of Paf's heap)\n", W, H,
 		         DW, DH, (unsigned)(block_bytes / 1024), (unsigned)(heap_bytes / 1024));
@@ -1226,6 +1256,10 @@ void fluid_frame(const Config *cfg) {
 	int place = -1;
 	if (seen_at[FLUID_LOCK] == prev && fl_frame > 1)
 		place = want[FLUID_LOCK] ? FLUID_LOCK : -1;
+	// The screen's off (music held on or not): let go, as when it's out of
+	// sight, and made again as the screen comes back.
+	if (engram_dark)
+		place = -1;
 	uint64_t now = sceKernelGetProcessTimeWide();
 	bool busy = job_state == 1;
 

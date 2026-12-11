@@ -45,7 +45,7 @@ if(UPDATE_TEST_TAG AND UPDATE_TEST_HAVE)
   set(ENGRAM_VERSION "${UPDATE_TEST_HAVE}")
 endif()
 
-add_executable(engram_installer main.c gfx.c liquid.c files.c net.c json.c sha256.c sha1.c headbin.c package.c unzip.c gfonts.c gcatalog.c fontbrowser.c tap.c
+add_executable(engram_installer main.c gfx.c liquid.c files.c net.c json.c sha256.c sha1.c headbin.c package.c unzip.c gfonts.c gcatalog.c fontbrowser.c fonttrim.c tap.c
                update.c projects.c lookup.c png.c live.c qrcodegen/qrcodegen.c)
 target_compile_definitions(engram_installer PRIVATE ENGRAM_VERSION="${ENGRAM_VERSION}")
 if(UPDATE_TEST_TAG)

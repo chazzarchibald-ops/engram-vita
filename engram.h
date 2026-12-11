@@ -32,6 +32,10 @@
 #define NOLOG_PATH DATA_DIR "/nolog"       // Logging is off while it exists
 #define TAI_RELOAD_PATH DATA_DIR "/tai_reload" // Settings changed taiHEN's config: SceShell reloads it
 #define FONT_DIR DATA_DIR "/fonts"         // fonts for Engram's Font category: .ttf, .otf or .pvf
+// The installer's copies of those fonts trimmed to their Latin letters, same
+// names (installer/fonttrim.h): the home screen's places and the Live Area
+// read these, apps and the keyboard the whole fonts.
+#define FONT_TRIM_DIR FONT_DIR "/latin"
 #define FONT_NAME_MAX 64
 
 // Application order matters when effects are combined: the ones that move icons
@@ -337,10 +341,54 @@ extern const FontApp FONT_APPS[FONT_APP_COUNT];
 // Font's places: parts of SceShell with a font of their own (shell.cpp,
 // Place fonts). The boot warning's isn't shown in Settings until Engram
 // knows where it is.
-// The biggest font a place can have. SceShell has little memory to spare:
-// with a 3.4 MB status bar font (M PLUS Rounded) loaded beside three others,
-// it crashed during boot twice (1.1 test, 2026-11-13).
-#define PLACE_FONT_MAX (1024 * 1024)
+// The biggest font a place takes. SceShell has little memory to spare: with a
+// 3.4 MB status bar font (M PLUS Rounded) loaded beside three others, it
+// crashed during boot twice (1.1 test, 2026-11-13), and with 735 KB of fonts
+// read in (2026-11-17). 1 MB until 2.1.
+#define PLACE_FONT_MAX (512 * 1024)
+// What SceShell may hold of fonts read into its memory, all together: the
+// Live Area's font and the place fonts read in (font.cpp, shell.cpp). The
+// Live Area's font is read in whole, so it can be this big at most; past it
+// the home screen keeps the system's font, and a place font isn't read in.
+// SceShell's free memory blocks idle at 112 to 240 KB on a console with many
+// icons, and running out of them crashes it (#9; 2026-12-09). With a 321 KB
+// Live Area font (Pacifico), its biggest block idled at 112 KB and the wave
+// and the bubbles' glass were lost (2026-12-09). At 128 KB, a 115 KB Live Area
+// font (Press Start 2P) still took the biggest block from 240 KB to 112 and
+// then 80 KB (2026-12-10), while one opened from its file (LIVE_AREA_FILE)
+// left 240 KB. So 64 KB (128, 256 and 512 KB in earlier 2.1 test builds):
+// bigger fonts are opened from their files. The boot warning's font isn't
+// counted: it's freed once the warning's gone (shell.cpp, place_temp_step).
+// With fonts trimmed to their Latin letters (installer/fonttrim.h), 128 KB of
+// them in memory (116 KB: Press Start 2P, Ubuntu, Audiowide) left a biggest
+// block of 128 KB, the wave and glass still fine (2026-12-10); 96 KB, with
+// the biggest font always opened from its file (home_file_font), leaves more.
+#define SHELL_FONT_BUDGET (96 * 1024)
+// A place font up to this is read into SceShell's memory; a bigger one is
+// opened from its file, which SceShell then holds open, and only one place
+// may have one (shell.cpp, place_fonts): with three held open, SceShell's FTP
+// server stopped taking connections and SceShell crashed minutes later, its
+// memory blocks run out (2026-12-09; four, 2026-11-17).
+#define PLACE_MEMORY_MAX SHELL_FONT_BUDGET
+// A bigger Live Area font (up to PLACE_FONT_MAX) opened from its file by Paf's
+// Latin slot (shell.cpp, shell_live_area_file). It was off for a day: both
+// boots tried crashed SceShell about 11 s in (2026-12-09). Crash dumps taken
+// later showed every crash at that moment was vitacompanion 1.10's network
+// thread (a null read in SceShellSvc, from sceNetCtlInit while SceShell was
+// still starting), not the fonts; vitacompanion 1.12 with a wait fixed it.
+// Off, a Live Area font over SHELL_FONT_BUDGET leaves the system font.
+#define LIVE_AREA_FILE 1
+extern unsigned shell_font_bytes; // font.cpp: read into SceShell's memory so far
+// The one home screen font opened from its file: the biggest of the Live
+// Area's, lock screen's, status bar's and quick menu's fonts (each counted
+// once, by what the home screen reads: font_home_path), always, so it takes
+// none of SceShell's memory blocks; "" with none set. The others are read in
+// while they fit in SHELL_FONT_BUDGET. *total gets all of them together.
+// Set by shell.cpp before font_shell.
+extern char shell_file_font[FONT_NAME_MAX];
+const char *home_file_font(const struct Config *cfg, unsigned *total);
+// The lock screen's font isn't in yet: Fluid waits for it (shell.cpp).
+bool lock_font_waiting(void);
 #define PLACE_COUNT 5
 #define PLACES_SHOWN 5
 enum PlaceId { PLACE_LOCK, PLACE_STATUS, PLACE_WARNING, PLACE_QUICK, PLACE_KEYBOARD };
@@ -387,6 +435,14 @@ void music_start(void);
 void music_stop(void);
 void music_frame(bool enabled, bool when_paused, bool keep_playing, int color_mode, bool see_through, bool cache,
                  int pulse_mode, int pulse_source, const VisSettings *vis);
+// The screen's off (music.cpp, from the kernel plugin, which sees the kernel turn
+// touch off and on with the screen): SceShell's UI still runs, about 30 frames a
+// second, with nothing to see. Engram's drawing rests then (Fluid's let go, the
+// player and its covers, Color Flow, the visualizer, Loading, the home page),
+// music held on or not, and comes back as the screen does. 0 without the kernel plugin.
+extern volatile int engram_dark;
+// Each frame: in the dark, asks the kernel plugin whether the screen's back (music.cpp).
+void kernel_dark_poll(void);
 // Quick Menu: the playing song's cover and Color Flow in the quick menu, every frame too.
 void quickmenu_frame(bool cover_on, bool colors_on, bool see_through);
 // System > Loading Animations (loading.cpp), each frame on SceShell's UI thread.
@@ -403,10 +459,18 @@ float fluid_music_level(int source); // music.cpp: enum PulseSource, 0..1 agains
 void memory_survey(const char *when); // fluid.cpp: SceShell's spare memory, to the log (UI thread)
 void loading_hooks_start(void); // SceShell's imports of BusyIndicator::Start and Stop, once Paf's loaded
 void loading_hooks_stop(void);
+// The scene with this id in Paf's on-screen lists (the Environment's), or NULL:
+// a scene can stay drawn there after it has left its plugin's pages.
+void *loading_scene_on_screen(uint32_t id); // a ui::Widget *
 void loading_app_start(void); // in another system app: its loading animations
 void loading_app_stop(void);
 void log_recheck(void); // look at Logging's switch again on the next line, not up to a second later
 bool file_exists(const char *path);
+// The file a home screen place (or the Live Area in SceShell) reads for a font
+// in FONT_DIR: its trimmed copy in FONT_TRIM_DIR when there is one at least as
+// new as the font, else the font. True for the trimmed copy. *size gets its
+// size when it's there (0 otherwise); size may be NULL.
+bool font_home_path(const char *file, char *out, int len, unsigned *size);
 void write_marker(const char *path);
 
 // shell.cpp
@@ -416,6 +480,7 @@ void shell_paf_loaded(void);      // font.cpp tells SceShell's half when Paf has
 void shell_framework_ready(void); // and when its Framework is made
 void shell_base_font_in(void);    // and that Paf got the Live Area's font in all four slots,
 void shell_share_cjk_slots(void); // or the system font, with place fonts set
+bool shell_live_area_file(const char *path); // or a Live Area font too big to read in: Paf opens its file
 
 // settings.cpp
 void settings_start(void);

@@ -65,6 +65,15 @@
 #define INIT_PVF_HEAP 0x58
 #define PVF_HEAP_DEFAULT (1024 * 1024)
 
+unsigned shell_font_bytes;
+char shell_file_font[FONT_NAME_MAX];
+
+// Whether a path is FONT_DIR's or FONT_TRIM_DIR's copy of that font.
+static bool path_is_font(const char *path, const char *file) {
+	int pn = sceClibStrnlen(path, 256), fn = sceClibStrnlen(file, FONT_NAME_MAX);
+	return fn && pn > fn && path[pn - fn - 1] == '/' && str_eq(path + pn - fn, file);
+}
+
 static char font_path[128];
 static const char *font_host = TAI_MAIN_MODULE; // the module whose imports are hooked
 static char font_who[32] = "?";                  // its name, for the log
@@ -73,6 +82,7 @@ static tai_hook_ref_t load_ref, ctor_ref;
 static void *font_data;
 static SceSize font_size;
 static int font_tried;
+static bool font_by_file; // SceShell: the Live Area's font is opened from its file (shell_live_area_file)
 static bool heap_log; // SceShell: log Paf's font heap and pvf_option
 static bool cjk_share; // SceShell on the system font with place fonts (font_shell)
 
@@ -99,12 +109,30 @@ static bool load_font(void) {
 		log_line("font: %s: %s is missing, empty or over %d MB\n", font_who, font_path, FONT_FILE_MAX >> 20);
 		return false;
 	}
-	// SceShell has little memory to spare (a 3.4 MB place font crashed it), so
-	// the Home Screen font gets the places' limit there. Apps have far more:
-	// M PLUS Rounded (3.4 MB) worked in Photos.
-	if (font_host && str_eq(font_host, "SceShell") && st.st_size > PLACE_FONT_MAX) {
-		log_line("font: %s: %s is %u KB, more than the %u KB the home screen can have: system font\n", font_who,
-		         font_path, (unsigned)(st.st_size / 1024), (unsigned)(PLACE_FONT_MAX / 1024));
+	// SceShell has little memory to spare (a 3.4 MB place font crashed it, and
+	// so did 735 KB of fonts read in), so the Home Screen font there is held
+	// to what SceShell may have of fonts in memory (SHELL_FONT_BUDGET); bigger,
+	// the home screen keeps the system's font. Apps have far more: M PLUS
+	// Rounded (3.4 MB) worked in Photos.
+	bool shell = font_host && str_eq(font_host, "SceShell");
+	// Bigger than that, up to PLACE_FONT_MAX, Paf opens it from its file, if
+	// LIVE_AREA_FILE (shell.cpp, shell_live_area_file): the one font from a file
+	// SceShell has.
+	// The biggest of the home screen's fonts is opened from its file
+	// (home_file_font): the others are read in.
+	bool the_file_font = shell && shell_file_font[0] && path_is_font(font_path, shell_file_font);
+	if (shell && (the_file_font || shell_font_bytes + (unsigned)st.st_size > SHELL_FONT_BUDGET)) {
+		font_by_file = LIVE_AREA_FILE && st.st_size <= PLACE_FONT_MAX;
+		if (font_by_file && the_file_font)
+			log_line("font: %s: %s (%u KB) is the biggest of the home screen's fonts: Paf opens it from its file\n",
+			         font_who, font_path, (unsigned)(st.st_size / 1024));
+		else if (font_by_file)
+			log_line("font: %s: %s is %u KB, more than the %u KB kept in memory: Paf opens it from its file\n",
+			         font_who, font_path, (unsigned)(st.st_size / 1024), (unsigned)(SHELL_FONT_BUDGET / 1024));
+		else
+			log_line("font: %s: %s is %u KB, more than the %u KB the home screen can have: system font\n", font_who,
+			         font_path, (unsigned)(st.st_size / 1024),
+			         (unsigned)((LIVE_AREA_FILE ? PLACE_FONT_MAX : SHELL_FONT_BUDGET) / 1024));
 		return false;
 	}
 	SceSize size = (SceSize)st.st_size;
@@ -135,6 +163,8 @@ static bool load_font(void) {
 	}
 	font_data = base;
 	font_size = size;
+	if (shell)
+		shell_font_bytes += (unsigned)size;
 	SceKernelFreeMemorySizeInfo mem;
 	sceClibMemset(&mem, 0, sizeof(mem));
 	mem.size = sizeof(mem);
@@ -166,14 +196,21 @@ static void *framework_patched(void *self, void *param) {
 		         (unsigned)((heap ? heap : PVF_HEAP_DEFAULT) / 1024),
 		         (unsigned)*(const uint32_t *)((const char *)param + INIT_PVF_OPTION));
 	}
+	bool shell = font_host && str_eq(font_host, "SceShell");
+	bool by_file = shell && param && !swap && font_by_file;
 	if (param)
 		log_line("font: %s: Paf started with %s (the app's own font memory: %08X %08X %08X %08X)\n", font_who,
-		         swap ? "your font" : "the system font", saved[0], saved[2], saved[4], saved[6]);
-	if (font_host && str_eq(font_host, "SceShell")) {
+		         swap ? "your font" : by_file ? "the system font, and your font's file next" : "the system font",
+		         saved[0], saved[2], saved[4], saved[6]);
+	if (shell) {
 		if (swap)
 			shell_base_font_in(); // Paf then skipped the system's shared fonts: see shell.cpp
-		else if (cjk_share)
-			shell_share_cjk_slots();
+		else {
+			if (by_file)
+				shell_live_area_file(font_path); // before any text is laid out
+			if (cjk_share)
+				shell_share_cjk_slots();
+		}
 		shell_framework_ready();
 	}
 	return ret;
@@ -221,7 +258,11 @@ void font_start(const char *file, const char *host) {
 		sceClibStrncpy(font_who, info.name, sizeof(font_who) - 1);
 		info.size = sizeof(info);
 	}
-	sceClibSnprintf(font_path, sizeof(font_path), FONT_DIR "/%s", file);
+	// SceShell reads the trimmed copy, when the installer made one; apps the whole font.
+	if (host && str_eq(host, "SceShell"))
+		font_home_path(file, font_path, sizeof(font_path), NULL);
+	else
+		sceClibSnprintf(font_path, sizeof(font_path), FONT_DIR "/%s", file);
 	if (!file_exists(font_path)) {
 		log_line("font: %s: %s is missing, keeping the system font\n", font_who, font_path);
 		return;
@@ -262,6 +303,11 @@ void font_start(const char *file, const char *host) {
 // 230 frames in: it's a memory block of SceShell's own (ScePaf 0xE02173D0).
 void font_shell(const char *live_area_file, bool places) {
 	heap_log = true;
+	// A Live Area font that turns out too big to load (load_font) leaves SceShell
+	// on the system font, so its slots are set as with no Live Area font: with
+	// place fonts and without that, Paf opened fonts by number and the place
+	// fonts came out in the wrong places (user test, 2026-12-09).
+	cjk_share = places;
 	if (live_area_file && live_area_file[0]) {
 		font_start(live_area_file, "SceShell");
 		if (ctor_hook >= 0 || load_hook >= 0)

@@ -24,6 +24,7 @@ target_link_libraries(engram_kernel
   SceSysrootForDriver_stub
   SceKernelSuspendForDriver_stub
   ScePowerForDriver_stub
+  SceRtcForDriver_stub
   SceRegMgrForDriver_stub
   SceDisplayForDriver_stub
   SceCtrlForDriver_stub

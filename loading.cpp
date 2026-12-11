@@ -958,6 +958,31 @@ static void env_scan(const int *fx) {
 	}
 }
 
+void *loading_scene_on_screen(uint32_t id) {
+	Framework *fw = Framework::Instance();
+	if (!looks_like_object(fw))
+		return NULL;
+	ui::Environment *env = fw->GetEnvironmentInstance();
+	if (!looks_like_object(env))
+		return NULL;
+	for (int e = 0; e < ENV_ENTRIES; e++) {
+		int n = env->GetSceneNum(e);
+		if (n <= 0 || n > 64)
+			continue;
+		list<ui::Widget *>::iterator it, end;
+		if (env->GetSceneTop(e, it) < 0 || env->GetSceneEnd(e, end) < 0)
+			continue;
+		for (int k = 0; k < n && it != end; k++, ++it) {
+			ui::Widget *root = *it;
+			if (!looks_like_object(root))
+				break;
+			if (id_of(root) == id)
+				return root;
+		}
+	}
+	return NULL;
+}
+
 // ---- each frame ----
 
 static void draw(Spin *s, float r, float k) {

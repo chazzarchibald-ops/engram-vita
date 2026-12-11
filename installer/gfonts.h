@@ -20,7 +20,8 @@
 
 #define GFONT_DIR "ur0:data/engram/fonts" // Engram's fonts folder
 #define GFONT_LIST_MAX 40                 // the fonts Engram's Font settings list, at most
-#define GFONT_SHELL_MAX (1024 * 1024)     // the biggest font the home and lock screens take
+#define GFONT_SHELL_MAX (512 * 1024)      // the biggest font a home screen place takes (one at a time past 64 KB)
+#define GFONT_LIVE_AREA_MAX (64 * 1024)  // the biggest home screen font kept in memory; bigger, one at a time
 #define PREVIEW_MAX (2 * 1024 * 1024)     // the biggest file fetched for a preview
 #define GFONT_WANT_MAX 8
 

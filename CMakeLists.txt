@@ -39,6 +39,7 @@ target_link_libraries(engram
   SceProcessmgr_stub_weak
   SceMotion_stub_weak
   SceSysmem_stub_weak
+  ScePower_stub_weak
   SceAppMgr_stub_weak
   ScePvf_stub_weak
   SceKernelModulemgr_stub_weak

@@ -20,6 +20,7 @@
 #include <psp2kern/kernel/sysclib.h>
 #include <psp2kern/kernel/sysmem/data_transfers.h>
 #include <psp2kern/kernel/suspend.h>
+#include <psp2kern/kernel/rtc.h>
 #include <psp2kern/kernel/processmgr.h>
 #include <psp2kern/io/fcntl.h>
 #include <psp2kern/io/stat.h>
@@ -34,15 +35,62 @@ int kscePowerRequestDisplayOn(void); /* in the stubs, not the header */
 #define REPORT "ur0:data/engram/kernel_log.txt"
 #define NOLOG "ur0:data/engram/nolog"      /* Engram's Logging switch is off while it exists */
 #define OLD_REPORT "ur0:data/engram/kernel_probe.txt" /* the test builds' name for it */
+#define PREV_REPORT "ur0:data/engram/kernel_log.old.txt" /* the last boot's */
 
 static char line[512];
+
+/*
+ * From the system's suspend event till its resume, this module's thread does
+ * nothing at all: no file, no clock, no power request. People with only the
+ * kernel plugin loaded (Engram itself off) had their Vitas reboot once asleep,
+ * at once or a few minutes in, and not with it taken out (GitHub #7, #8,
+ * 2026-12-08), while its thread looked at a file every 2 s, asleep or not.
+ */
+static volatile int suspending;
+
+/*
+ * No file is touched while the screen is off, either: not by the thread, not
+ * by a log line. With only the suspend to go by, the thread could be partway
+ * through a write as the system's storage went to sleep, and a restart (no
+ * suspend event at all) turns the screen off and unmounts ur0: with the
+ * thread still writing. Vitas with this module loaded died in sleep or in a
+ * restart, and not with it taken out (2026-12-10). Lines said in the dark
+ * wait in memory (dark_lines) and are written once the screen's back on.
+ */
+static volatile int screen_off; /* below, with the music hold */
+static volatile int panel_dark;  /* the screen's brightness reads 0, with the hooks out (screen_dark, below) */
+static int quiet(void) {
+	return suspending || screen_off || panel_dark;
+}
+
+#define DARK_LINES 24
+#define DARK_LINE_MAX 200
+static char dark_lines[DARK_LINES][DARK_LINE_MAX];
+static int dark_count, dark_dropped;
 
 static int logging_on(void) {
 	SceIoStat st;
 	return ksceIoGetstat(NOLOG, &st) < 0;
 }
 
+static void write_line(const char *text, int n) {
+	SceUID fd = ksceIoOpen(REPORT, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+	if (fd < 0)
+		return;
+	ksceIoWrite(fd, text, n);
+	ksceIoClose(fd);
+}
+
 static void vsay(const char *fmt, va_list ap) {
+	if (quiet()) {
+		if (dark_count >= DARK_LINES) {
+			dark_dropped++;
+			return;
+		}
+		vsnprintf(dark_lines[dark_count], DARK_LINE_MAX, fmt, ap);
+		dark_count++;
+		return;
+	}
 	if (!logging_on())
 		return;
 	int n = vsnprintf(line, sizeof(line), fmt, ap);
@@ -50,11 +98,23 @@ static void vsay(const char *fmt, va_list ap) {
 		return;
 	if (n > (int)sizeof(line) - 1)
 		n = sizeof(line) - 1;
-	SceUID fd = ksceIoOpen(REPORT, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
-	if (fd < 0)
+	write_line(line, n);
+}
+
+/* From the thread, with the screen back on: what was said in the dark. */
+static void write_dark_lines(void) {
+	if (!dark_count && !dark_dropped)
 		return;
-	ksceIoWrite(fd, line, n);
-	ksceIoClose(fd);
+	int on = logging_on();
+	for (int i = 0; i < dark_count && on; i++)
+		write_line(dark_lines[i], strnlen(dark_lines[i], DARK_LINE_MAX));
+	if (dark_dropped && on) {
+		int n = snprintf(line, sizeof(line), "(%d lines from the dark lost)\n", dark_dropped);
+		if (n > 0)
+			write_line(line, n < (int)sizeof(line) ? n : (int)sizeof(line) - 1);
+	}
+	dark_count = 0;
+	dark_dropped = 0;
 }
 
 static void say(const char *fmt, ...) {
@@ -137,21 +197,29 @@ static tai_hook_ref_t hook_ref[HOOKS_MAX];
  *
  * The power button doesn't turn the screen off: SceShell asks for a suspend,
  * which waits about 4 s for the system to be ready and then sleeps, music and
- * all (probe 2026-12-02). While Engram's Keep Playing When Screen Off is on,
- * that suspend becomes a screen off: the screen goes dark and the music plays
- * on. Engram says, through engram_kernel_music, whether music is playing.
- * Engram only reads the music while the lock screen is up, and the lock screen
- * comes up with the press, so the press holds the suspend for a moment
- * (HOLD_GRACE_US) for Engram to say; music not playing, or Engram not saying,
- * and the console sleeps after all, as it would have.
+ * all (probe 2026-12-02). While Engram's Keep Playing When Screen Off is on
+ * and music is playing, that suspend becomes a screen off: the screen goes
+ * dark and the music plays on. Playing means Engram says so (it reads the
+ * music service while the lock screen is up), or SceShell's music has been
+ * heard on its BGM port in the last AUDIBLE_US (from the home screen, where
+ * Engram doesn't read the music). Anything else, paused included, and the
+ * suspend goes through as it would have.
  *
  * Engram reports: MUSIC_OFF (the setting is off), MUSIC_UNKNOWN (on, music
  * not read: lock screen down), MUSIC_STOPPED (nothing loaded), MUSIC_PLAYING,
  * MUSIC_PAUSED (a song loaded, paused).
  *
- * Paused music holds the screen off too: from a real sleep, the Music app's
- * song didn't play again (2026-12-02). Paused, the console sleeps after all
- * when it's been paused as long as the system's own auto sleep setting.
+ * When the music stops (nothing heard for QUIET_SLEEP_US), the hold ends with
+ * the suspend it put off, asked for by Engram from SceShell (engram_kernel_music
+ * returns HOLD_RC_SLEEP), the way SceShell asked for it. Asked for from this
+ * module's own thread, it didn't sleep: SceShell stalled 0.7 s and ran on with
+ * the screen dark for two hours, until the battery ran out (2.0, log of
+ * 2026-12-08). If no suspend comes, or one comes and the console is still
+ * awake SLEEP_WAIT_US later, the screen comes back on instead, so the console
+ * is never left awake in the dark.
+ *
+ * 2.0 also held the screen off for paused music, for as long as the system's
+ * auto sleep (30 minutes by default), which ended the same way: that's gone.
  *
  * The hold ends when the screen comes back by any way: the power button (a
  * suspend asked for again), a display on asked for, the kernel turning touch
@@ -160,41 +228,140 @@ static tai_hook_ref_t hook_ref[HOOKS_MAX];
  * another way put the console to sleep minutes later (2026-12-02).
  */
 enum { MUSIC_OFF = -1, MUSIC_STOPPED = 0, MUSIC_PLAYING = 1, MUSIC_UNKNOWN = 2, MUSIC_PAUSED = 3 };
+/*
+ * Engram 1.1 reads SceShell's own play state (in SceShell's memory, 3.65),
+ * from any screen, and reports it with MUSIC_KNOWN added: MUSIC_KNOWN |
+ * MUSIC_PLAYING / MUSIC_PAUSED / MUSIC_STOPPED with Keep Playing When Screen
+ * Off on, MUSIC_KNOWN | MUSIC_NO_HOLD for music playing with it off (the
+ * Music Pulse still hears it), MUSIC_OFF for anything else with it off.
+ *
+ * With such a report, this module's hooks (the audio, the suspend, display
+ * on, touch, the system events) are in only while the music plays (and while
+ * a hold they started is still ending): paused, stopped or no music, none of
+ * them is there, and the console suspends and sleeps as if this module
+ * weren't loaded (the user, 2026-12-10). An Engram that can't read the state
+ * (another firmware's SceShell) reports as before, without MUSIC_KNOWN, and
+ * the hooks are in while its Keep Playing When Screen Off is on.
+ */
+#define MUSIC_KNOWN   0x10
+#define MUSIC_NO_HOLD 4
 #define REPORT_FRESH_US (2 * 1000 * 1000)
 #define HOLD_GRACE_US   (2500 * 1000)
-#define QUIET_SLEEP_US  (3 * 1000 * 1000)
-#define PAUSED_SLEEP_DEFAULT_S 1800
-#define PAUSED_SLEEP_MIN_S     60
+#define AUDIBLE_US      (1500 * 1000)
+#define QUIET_SLEEP_US  (5 * 1000 * 1000)
+#define SLEEP_WAIT_US   (15 * 1000 * 1000)
+
+/*
+ * Awake in the dark: the screen off, no music held, and the console still
+ * awake DARK_AWAKE_US later. A suspend went through and the console came
+ * back up with the screen off, or something kept it from sleeping: on
+ * 2026-12-09 it ran so for four hours, till the battery was flat, with
+ * vitacompanion's nosleep (a power lock, on at every boot) loaded. The
+ * suspend is asked for again, by Engram from SceShell, the way the end of a
+ * hold asks for it; awake in the dark once more, it's asked for again
+ * DARK_AWAKE_US later.
+ */
+#define DARK_AWAKE_US   (2 * 60 * 1000 * 1000)
+
+/* engram_kernel_music's return: bits */
+#define HOLD_RC_HOLDING    1 /* the screen is off for the music */
+#define HOLD_RC_SLEEP      2 /* the music's stopped: Engram, ask for the suspend */
+#define HOLD_RC_SCREEN_OFF 4 /* the screen's off (hold or not): nothing to draw for */
 
 static volatile int music_report = MUSIC_OFF;
-static volatile SceInt64 music_report_at, music_playing_at, music_loaded_at;
+static volatile SceInt64 music_report_at;
 static volatile int holding;             /* the screen is off in place of a suspend */
-static volatile SceInt64 holding_since;
-static volatile int passing;             /* our own suspend: let it through */
-static int paused_sleep_s = PAUSED_SLEEP_DEFAULT_S;
+static volatile SceInt64 holding_since, heard_at;
+static volatile int sleep_asked;         /* the hold's over: the next suspend from SceShell goes through */
+static volatile SceInt64 sleep_asked_at, sleep_passed_at;
+static volatile int sleep_for_dark;      /* that suspend's asked for by the dark watch, not a hold */
 
-enum { NOTE_HOLD = 3, NOTE_MUSIC_REPORT };
-enum { HOLD_START = 1, HOLD_WAKE, HOLD_SLEEP_AFTER_ALL, HOLD_SCREEN_BACK };
+/* The hooks that are in only while music plays (arm_hooks, below). */
+static volatile int power_hooked;        /* suspend, display on, touch, system events */
+static volatile int audio_hooked;        /* the audio output */
+/* Threads inside one of those hooks: none may be, as one's taken out. */
+static volatile int power_in_use, audio_in_use;
+#define HOOK_IN()  __sync_fetch_and_add(&power_in_use, 1)
+#define HOOK_OUT() __sync_fetch_and_sub(&power_in_use, 1)
 
+/* The screen, as the kernel turns touch off and on with it (unknown: on):
+ * screen_off is declared with quiet(), above. */
+static volatile SceInt64 screen_off_since;
+/* The last time the console came back from a sleep (the system's resume
+ * event, or the wall clock jumping past the system's time), and how often. */
+static volatile SceInt64 woke_at;
+static volatile int wakes;
+static SceInt64 dark_from;               /* the dark watch counts from here */
+static int dark_asks;
+
+enum { NOTE_HOLD = 3, NOTE_MUSIC_REPORT, NOTE_SCREEN = 9, NOTE_SLEEP, NOTE_RESUMED };
+enum { HOLD_START = 1, HOLD_WAKE, HOLD_SLEEP_AFTER_ALL, HOLD_SCREEN_BACK, HOLD_SLEEP_PASSED, HOLD_NO_SLEEP,
+       HOLD_PASSED };
+
+static int music_audible(SceInt64 now); /* below, with the audio */
+static void write_notes(void);
+
+/* The screen's back on, or the console's back from sleep: nothing pending. */
 static void end_hold(const char *why) {
 	(void)why;
-	if (holding) {
+	if (holding || sleep_asked || sleep_passed_at) {
 		holding = 0;
+		sleep_asked = 0;
+		sleep_passed_at = 0;
+		sleep_for_dark = 0;
 		note(NOTE_HOLD, HOLD_SCREEN_BACK, 0);
 	}
 }
 
-/* The system's auto sleep, in seconds (Settings > System > Power Save). */
-static void read_paused_sleep(void) {
-	int v = 0;
-	if (ksceRegMgrGetKeyInt("/CONFIG/POWER_SAVING", "suspend_interval", &v) >= 0 && v > 0)
-		paused_sleep_s = v < PAUSED_SLEEP_MIN_S ? PAUSED_SLEEP_MIN_S : v;
-	else
-		paused_sleep_s = PAUSED_SLEEP_DEFAULT_S;
-}
-
 static int music_reported_on(SceInt64 now) {
 	return music_report != MUSIC_OFF && now - music_report_at < REPORT_FRESH_US;
+}
+
+/* The report is SceShell's own play state (see MUSIC_KNOWN). */
+static int music_known(void) {
+	int r = music_report;
+	return r != MUSIC_OFF && (r & MUSIC_KNOWN);
+}
+
+/* Music playing now, with Keep Playing When Screen Off on. */
+static int music_playing_now(SceInt64 now) {
+	if (!music_reported_on(now))
+		return 0;
+	if (music_known())
+		return music_report == (MUSIC_KNOWN | MUSIC_PLAYING);
+	return music_report == MUSIC_PLAYING || music_audible(now);
+}
+
+/*
+ * The screen's off, without a hook: the display's brightness, as its driver
+ * reads it, is 0 (0x10000 at full on this OLED Vita). It followed the touch
+ * hook's screen state at every change, and read 0 going into a sleep (screen
+ * probe, 2026-12-10); the vblank count and the touch panel's sampling state
+ * didn't change. The OLED's reader, or the LCD's on a Vita with an LCD, is
+ * looked up by its NID; with neither (a PS TV) the screen's taken as on.
+ * Used while the hooks are out; with them in, the touch hook says.
+ */
+typedef int (*BrightFn)(int *out);
+static BrightFn bright_fn;
+static int bright_looked;
+int module_get_export_func(SceUID pid, const char *modname, uint32_t libnid, uint32_t funcnid, uintptr_t *func);
+
+static void find_bright(void) {
+	uintptr_t fn = 0;
+	if (module_get_export_func(KERNEL_PID, "SceOled", 0x60C7478A, 0x43EF811A, &fn) >= 0 && fn)
+		bright_fn = (BrightFn)fn;
+	else if ((fn = 0, module_get_export_func(KERNEL_PID, "SceLcd", 0xFA916D71, 0x3A6D6AC3, &fn)) >= 0 && fn)
+		bright_fn = (BrightFn)fn;
+	bright_looked = 1;
+}
+
+static int screen_dark(void) {
+	if (power_hooked)
+		return screen_off;
+	if (!bright_looked || !bright_fn)
+		return 0;
+	int out = 0; /* a place to write to, in case it takes one */
+	return bright_fn(&out) == 0;
 }
 
 /* A syscall, for Engram in SceShell. */
@@ -204,70 +371,148 @@ int engram_kernel_music(int state) {
 		note(NOTE_MUSIC_REPORT, state, 0);
 	music_report = state;
 	music_report_at = now;
-	if (state == MUSIC_PLAYING)
-		music_playing_at = now;
-	if (state == MUSIC_PLAYING || state == MUSIC_PAUSED)
-		music_loaded_at = now;
-	if (state == MUSIC_UNKNOWN)
-		end_hold("lock screen down"); /* someone's using the console */
-	return holding;
+	if (state == MUSIC_UNKNOWN && power_hooked) {
+		/* Lock screen down: someone's using the console. Not in the hold's
+		 * first moments, while the lock screen's still coming up. */
+		if (holding && now - holding_since < HOLD_GRACE_US)
+			return HOLD_RC_HOLDING;
+		int was_holding = holding;
+		end_hold("lock screen down");
+		/* The screen's on already, if someone's using it; if it isn't, it
+		 * must be, rather than the console left awake in the dark. */
+		if (was_holding)
+			kscePowerRequestDisplayOn();
+	}
+	return (holding ? HOLD_RC_HOLDING : 0) | (sleep_asked ? HOLD_RC_SLEEP : 0) |
+	       (screen_dark() ? HOLD_RC_SCREEN_OFF : 0);
 }
 
+static int on_suspend_counted(void);
 static int on_suspend(void) {
+	HOOK_IN();
+	int rc = on_suspend_counted();
+	HOOK_OUT();
+	return rc;
+}
+
+static int on_suspend_counted(void) {
 	SceUID pid = ksceKernelGetProcessId();
 	SceInt64 now = ksceKernelGetSystemTimeWide();
-	if (!passing && pid == ksceKernelSysrootGetShellPid()) {
-		if (holding) {
+	if (pid == ksceKernelSysrootGetShellPid()) {
+		if (sleep_asked) {
+			/* The suspend the hold put off, asked for again: through it goes. */
+			sleep_asked = 0;
+			sleep_passed_at = now;
+			note(NOTE_HOLD, HOLD_SLEEP_PASSED, 0);
+		} else if (holding) {
 			/* The power button again, while the screen is off for music: on. */
 			holding = 0;
 			note(NOTE_HOLD, HOLD_WAKE, kscePowerRequestDisplayOn());
 			return 0;
-		}
-		if (music_reported_on(now) && music_report != MUSIC_STOPPED) {
-			read_paused_sleep();
+		} else if (music_playing_now(now)) {
 			holding_since = now;
+			heard_at = now;
+			sleep_passed_at = 0;
 			holding = 1;
 			note(NOTE_HOLD, HOLD_START, kscePowerRequestDisplayOff());
 			return 0;
+		} else {
+			/* Through, as it would have gone: noted, so a console found
+			 * awake later shows what it was asked to do. */
+			note(NOTE_HOLD, HOLD_PASSED, music_report);
 		}
 	}
 	return TAI_CONTINUE(int, hook_ref[0]);
 }
 
 static int on_display_on(void) {
+	HOOK_IN();
 	end_hold("display on");
-	return TAI_CONTINUE(int, hook_ref[3]);
+	int rc = TAI_CONTINUE(int, hook_ref[3]);
+	HOOK_OUT();
+	return rc;
 }
 
-/* From the thread: while the screen is held off, is the music still there? */
-static void check_hold(void) {
-	if (!holding)
+/* From the thread, every 250 ms. */
+/* Awake in the dark (see DARK_AWAKE_US): the suspend asked for again. */
+static void check_dark(SceInt64 now) {
+	if (!screen_off) {
+		dark_from = now;
 		return;
+	}
+	/* Only with a song in the Music app, playing or paused (the user's
+	 * call, 2026-12-09), and none of it heard: music heard with the screen
+	 * off and not held is left to play. */
+	if (!music_reported_on(now) || (music_report != MUSIC_PLAYING && music_report != MUSIC_PAUSED) ||
+	    music_audible(now)) {
+		dark_from = now;
+		return;
+	}
+	SceInt64 from = dark_from;
+	if (screen_off_since > from)
+		from = screen_off_since;
+	if (woke_at > from)
+		from = woke_at;
+	if (now - from < DARK_AWAKE_US)
+		return;
+	dark_asks++;
+	sleep_for_dark = 1;
+	sleep_asked_at = now;
+	sleep_asked = 1;
+	dark_from = now;
+	say("%lld ms: dark: awake with the screen off for %lld s, none heard (report %d): asking Engram for the suspend (%d)\n",
+		now / 1000, (now - from) / 1000000, music_report, dark_asks);
+}
+
+static void check_hold(void) {
 	SceInt64 now = ksceKernelGetSystemTimeWide();
+	if (sleep_asked || sleep_passed_at) {
+		SceInt64 since = sleep_asked ? sleep_asked_at : sleep_passed_at;
+		if (now - since < SLEEP_WAIT_US)
+			return;
+		int asked = sleep_asked, dark = sleep_for_dark;
+		int slept = !asked && wakes && woke_at > sleep_passed_at;
+		sleep_asked = 0;
+		sleep_passed_at = 0;
+		sleep_for_dark = 0;
+		if (slept) {
+			/* It slept, and came back up with the screen off: the dark
+			 * watch takes it from here. */
+			dark_from = now;
+			say("%lld ms: %s: slept, then woke with the screen off\n", now / 1000,
+				dark ? "dark" : "music");
+			return;
+		}
+		/* No suspend asked for (2.0's Engram doesn't ask), or one went
+		 * through and the console never slept: the screen comes back on,
+		 * rather than leave the console awake in the dark. Back from a real
+		 * sleep by the power button, touch coming on has already ended this. */
+		dark_from = now;
+		say("%lld ms: %s: %s: screen on\n", now / 1000, dark ? "dark" : "music",
+			asked ? "no suspend asked for (is Engram running?)" : "the suspend went through, but the console's still awake");
+		note(NOTE_HOLD, HOLD_NO_SLEEP, kscePowerRequestDisplayOn());
+		return;
+	}
+	if (!holding) {
+		check_dark(now);
+		return;
+	}
 	if (now - holding_since < HOLD_GRACE_US)
 		return;
-	int fresh = music_reported_on(now);
-	if (fresh && music_report == MUSIC_PLAYING)
+	if (music_playing_now(now)) {
+		heard_at = now;
 		return;
-	/* Paused: as long as the system's auto sleep, from the last time it played
-	 * (or from the screen going off). */
-	SceInt64 played = music_playing_at > holding_since ? music_playing_at : holding_since;
-	if (fresh && music_report == MUSIC_PAUSED && now - played < (SceInt64)paused_sleep_s * 1000 * 1000)
+	}
+	/* Quiet for a few seconds (not a gap between songs): the suspend it would
+	 * have been, asked for by Engram in SceShell. */
+	SceInt64 since = heard_at > holding_since ? heard_at : holding_since;
+	if (now - since < QUIET_SLEEP_US)
 		return;
-	/* Stopped, or a report missing for a moment: a few seconds' grace. */
-	SceInt64 since = music_loaded_at > holding_since ? music_loaded_at : holding_since;
-	if (music_report != MUSIC_PAUSED && now - since < QUIET_SLEEP_US && fresh)
-		return;
-	/* Nothing to keep the screen off for: the suspend it would have been. */
 	holding = 0;
-	passing = 1;
-	/* Written now, not noted: the log stopped once while the screen was held
-	 * off (2026-12-02), maybe in this very call. */
-	say("%lld ms: music: not playing (report %d, %lld ms old): suspending after all...\n",
+	sleep_asked_at = now;
+	sleep_asked = 1;
+	say("%lld ms: music: stopped (report %d, %lld ms old): asking Engram for the suspend\n",
 		now / 1000, music_report, (now - music_report_at) / 1000);
-	int rc = kscePowerRequestSuspend();
-	passing = 0;
-	note(NOTE_HOLD, HOLD_SLEEP_AFTER_ALL, rc);
 }
 
 /*
@@ -280,16 +525,69 @@ static SceUID touch_uid = -1;
 static tai_hook_ref_t touch_ref;
 
 static int on_touch_enable(int a0, int a1, int a2, int a3) {
-	if (a1 == 1)
+	HOOK_IN();
+	if (a1 == 1) {
+		if (screen_off)
+			note(NOTE_SCREEN, 1, 0);
+		screen_off = 0;
+		suspending = 0; /* the screen's back: awake, resume event seen or not */
 		end_hold("touch on: the screen's back");
-	return TAI_CONTINUE(int, touch_ref, a0, a1, a2, a3);
+	} else if (a1 == 0 && !screen_off) {
+		screen_off_since = ksceKernelGetSystemTimeWide();
+		screen_off = 1;
+		note(NOTE_SCREEN, 0, 0);
+	}
+	int rc = TAI_CONTINUE(int, touch_ref, a0, a1, a2, a3);
+	HOOK_OUT();
+	return rc;
 }
 
-static void hook_touch(void) {
-	touch_uid = taiHookFunctionExportForKernel(KERNEL_PID, &touch_ref, "SceTouch", TOUCH_DRIVER_LIB,
-		NID_TOUCH_SET_ENABLE_FLAG, on_touch_enable);
-	say("hook ksceTouchSetEnableFlag: 0x%08X\n", touch_uid);
+/*
+ * The system's suspend and resume events: a resume is the console back from
+ * a sleep, whichever way it woke (the power button, or something that leaves
+ * the screen off).
+ */
+/* One sleep is a few hundred events; the log gets one line for the suspend's
+ * (how many, the last) as the resume starts, and one for the resume's once its
+ * last comes, or 15 s after the latest (the thread). On every sleep so far the
+ * suspend's last was 0x4000 and the resume's 0x400000, with 2.5 to 6.5 s
+ * between 0x40000 and 0x100000 (2026-12-09). */
+#define SUSPEND_LAST_USUAL 0x4000
+#define RESUME_LAST_USUAL  0x400000
+static volatile int sleep_steps, sleep_last_id, sleep_from_ms;
+static volatile int resume_steps, resume_last_id, resume_from_ms;
+static volatile SceInt64 resume_last_at, sysevent_at;
+
+static int on_sysevent(int resume, int eventid, void *args, void *opt) {
+	(void)args; (void)opt;
+	HOOK_IN();
+	SceInt64 now = ksceKernelGetSystemTimeWide();
+	sysevent_at = now;
+	if (resume) {
+		if (suspending) { /* the first of this resume's */
+			note4(NOTE_SLEEP, sleep_steps, sleep_last_id, sleep_from_ms, eventid);
+			woke_at = now;
+			wakes++;
+			resume_steps = 0;
+			resume_from_ms = (int)(now / 1000);
+		}
+		suspending = 0;
+		resume_steps++;
+		resume_last_id = eventid;
+		resume_last_at = now;
+	} else {
+		if (!suspending) { /* the first of this suspend's */
+			sleep_steps = 0;
+			sleep_from_ms = (int)(now / 1000);
+		}
+		suspending = 1;
+		sleep_steps++;
+		sleep_last_id = eventid;
+	}
+	HOOK_OUT();
+	return 0;
 }
+
 
 /*
  * Keyboard & Keypad: the on-screen keyboard's keys are pictures in
@@ -309,7 +607,11 @@ static void hook_touch(void) {
 enum { NOTE_KEYS = 7 };
 static SceUID keys_uid = -1;
 static tai_hook_ref_t keys_ref;
-static volatile int keys_on; /* KEYS_RCO is there: checked as the module starts, then every 2 s */
+/* KEYS_RCO is there: checked as the module starts, and each time Engram makes
+ * or removes it (engram_kernel_keys). Not looked at on a timer: that kept a
+ * file being looked at every 2 s, asleep or not (2026-12-09); a file gone
+ * behind Engram's back opens as nothing, and the system's keys are used. */
+static volatile int keys_on;
 
 static int lower(int c) {
 	return c >= 'A' && c <= 'Z' ? c + 32 : c;
@@ -379,18 +681,25 @@ static int keys_file_there(void) {
 #define KEYS_HOOKED  1
 #define KEYS_SERVING 2
 static int keys_file_there(void);
+static void hook_keys(void);
 int engram_kernel_keys(int request) {
 	if (request == KEYS_MAKING)
 		keys_maker = ksceKernelGetProcessId();
 	else if (request == KEYS_DONE) {
 		keys_maker = -1;
-		keys_on = keys_file_there();
+		hook_keys();
 	}
 	return (keys_uid >= 0 ? KEYS_HOOKED : 0) | (keys_on ? KEYS_SERVING : 0);
 }
 
+/* Only with Engram's copy there (a keyboard font set): no copy, no hook. Put
+ * in as the module starts, or when Engram makes the copy; once in, it stays
+ * till the next boot (an open goes through it every moment, so it's never
+ * taken out under one), passing every open on as asked once the copy's gone. */
 static void hook_keys(void) {
 	keys_on = keys_file_there();
+	if (!keys_on || keys_uid >= 0)
+		return;
 	keys_uid = taiHookFunctionExportForKernel(KERNEL_PID, &keys_ref, "SceIofilemgr", TAI_ANY_LIBRARY,
 		NID_OPEN_FOR_PID, on_open_for_pid);
 }
@@ -402,25 +711,32 @@ static void hook_keys(void) {
  * of the samples' sizes, 0 to 32767: all of it (LEVEL_LOUD), its bass, below
  * about 150 Hz (LEVEL_BASS), and its highs, above about 3 kHz (LEVEL_HIGH).
  * Engram reads the loudest since its last read through engram_kernel_level.
- * Only SceShell's BGM ports, opened after this module starts (it starts
- * before SceShell), are measured; nothing is changed. Integers only: the
- * kernel has no floating point.
+ * Only SceShell's BGM port is measured; nothing is changed. Integers only:
+ * the kernel has no floating point.
+ *
+ * The output hook is in only while the music plays (arm_hooks). Its port
+ * isn't seen opening, so it's taken as SceShell's always was (17 opens in
+ * the logs, 2026-12-10): BGM port 256, 2048 frames, stereo, 44100 or 48000
+ * Hz; the rate is told from how often a buffer comes (each output call waits
+ * for the one before to play).
  */
 #define AUDIO_USER_LIB      0x438BB957
 #define NID_AUDIO_OUTPUT    0x02DB3F5F
-#define NID_AUDIO_OPEN_PORT 0x5BC341E4
-#define NID_AUDIO_RELEASE   0x69E2E6B5
-#define AUDIO_PORT_BGM 1
-#define AUDIO_PORTS 8
+#define SHELL_BGM_FRAMES 2048
 #define LEVEL_FRAMES 1024
 #define LEVEL_FRESH_US (250 * 1000)
-enum { NOTE_AUDIO = 8 };
-static SceUID audio_uid[3] = {-1, -1, -1};
-static tai_hook_ref_t audio_ref[3];
+static SceUID audio_uid = -1;
+static tai_hook_ref_t audio_ref;
+static volatile SceInt64 audio_call_at; /* any process's last output, through the hook */
 enum { LEVEL_LOUD, LEVEL_BASS, LEVEL_HIGH, LEVELS };
 #define BASS_HZ 150
 #define HIGH_HZ 3000
-static volatile struct { int port, frames, channels, freq; } audio_port[AUDIO_PORTS];
+/* The rate: buffers counted from rate_from (after the first few, which fill
+ * the system's queue faster than they play). */
+#define RATE_SKIP 4
+#define RATE_SPAN 16
+static int rate_port = -1, rate_count, shell_freq = 44100;
+static SceInt64 rate_from, rate_last;
 static volatile int level_max[LEVELS] = {-1, -1, -1};
 static int bass_a, bass_b, high_lp; /* the filters, sample to sample, 8 bits below the sample's */
 /* The last buffer's samples, mono, for Engram's visualizer: two, so one's
@@ -432,44 +748,30 @@ static volatile SceInt64 level_at;
 static int16_t level_buf[LEVEL_FRAMES * 2];
 static volatile int level_busy;
 
-static int on_audio_open(int type, int len, int freq, int mode) {
-	int port = TAI_CONTINUE(int, audio_ref[1], type, len, freq, mode);
-	if (port >= 0 && type == AUDIO_PORT_BGM && ksceKernelGetProcessId() == ksceKernelSysrootGetShellPid()) {
-		for (int i = 0; i < AUDIO_PORTS; i++)
-			if (audio_port[i].frames == 0) {
-				audio_port[i].port = port;
-				audio_port[i].channels = mode == 0 ? 1 : 2;
-				audio_port[i].frames = len;
-				audio_port[i].freq = freq;
-				break;
-			}
-		note4(NOTE_AUDIO, port, len, freq, mode);
+/* A BGM port: 0x100 and up (SceShell's music was 256 in every log). */
+static int is_bgm_port(int port) {
+	return (port >> 8) == 1;
+}
+
+/* SceShell's rate, from how often its buffers come. */
+static void count_rate(int port, SceInt64 now) {
+	if (port != rate_port || now - rate_last > 200 * 1000) {
+		rate_port = port;
+		rate_count = 0;
 	}
-	return port;
+	rate_last = now;
+	if (++rate_count == RATE_SKIP)
+		rate_from = now;
+	if (rate_count == RATE_SKIP + RATE_SPAN) {
+		SceInt64 each = (now - rate_from) / RATE_SPAN; /* 46440 us at 44100 Hz, 42667 at 48000 */
+		shell_freq = each > 0 && each < 44500 ? 48000 : 44100;
+		rate_count = RATE_SKIP;
+		rate_from = now;
+	}
 }
 
-static int on_audio_release(int port) {
-	if (ksceKernelGetProcessId() == ksceKernelSysrootGetShellPid())
-		for (int i = 0; i < AUDIO_PORTS; i++)
-			if (audio_port[i].frames && audio_port[i].port == port)
-				audio_port[i].frames = 0;
-	return TAI_CONTINUE(int, audio_ref[2], port);
-}
-
-static void measure(int port, const void *buf) {
-	int frames = 0, channels = 0, freq = 48000;
-	for (int i = 0; i < AUDIO_PORTS; i++)
-		if (audio_port[i].frames && audio_port[i].port == port) {
-			frames = audio_port[i].frames;
-			channels = audio_port[i].channels;
-			if (audio_port[i].freq > 0)
-				freq = audio_port[i].freq;
-			break;
-		}
-	if (frames <= 0)
-		return;
-	if (frames > LEVEL_FRAMES)
-		frames = LEVEL_FRAMES;
+static void measure(const void *buf) {
+	int frames = LEVEL_FRAMES, channels = 2, freq = shell_freq;
 	if (__sync_lock_test_and_set(&level_busy, 1))
 		return; /* another buffer's being measured: this one's skipped */
 	int n = frames * channels;
@@ -506,9 +808,16 @@ static void measure(int port, const void *buf) {
 }
 
 static int on_audio_output(int port, const void *buf) {
-	if (buf && ksceKernelGetProcessId() == ksceKernelSysrootGetShellPid())
-		measure(port, buf);
-	return TAI_CONTINUE(int, audio_ref[0], port, buf);
+	__sync_fetch_and_add(&audio_in_use, 1);
+	SceInt64 now = ksceKernelGetSystemTimeWide();
+	audio_call_at = now;
+	if (buf && is_bgm_port(port) && ksceKernelGetProcessId() == ksceKernelSysrootGetShellPid()) {
+		count_rate(port, now);
+		measure(buf);
+	}
+	int rc = TAI_CONTINUE(int, audio_ref, port, buf);
+	__sync_fetch_and_sub(&audio_in_use, 1);
+	return rc;
 }
 
 /*
@@ -550,49 +859,157 @@ int engram_kernel_samples(void *buf, int max) {
 	return n | ((vis_rate / 100) << 16);
 }
 
+/* SceShell's music heard on its BGM port in the last AUDIBLE_US. */
+static int music_audible(SceInt64 now) {
+	return level_at != 0 && now - level_at < AUDIBLE_US;
+}
+
+/*
+ * The hooks that are in only while the music plays: put in as Engram says
+ * it plays, taken out UNHOOK_AFTER_US after it stops playing (a pause
+ * between two taps, a skip), from this module's thread, never during a
+ * suspend or a resume, and only with no thread inside them.
+ */
+#define UNHOOK_AFTER_US   (3 * 1000 * 1000)
+#define RESUME_SETTLE_US  (10 * 1000 * 1000) /* after the system's last suspend or resume event */
+#define AUDIO_IDLE_US     (1000 * 1000)      /* no output at all for this long (the port's closed) */
+#define AUDIO_GIVE_UP_US  (30 * 1000 * 1000) /* or output still coming this long after: out anyway */
+int ksceKernelUnregisterSysEventHandler(SceUID uid); /* in the stubs, not the header */
+static SceUID sysevent_uid = -1;
+static SceInt64 audio_unwanted_from, power_unwanted_from;
+
 static void hook_audio(void) {
-	static const struct { uint32_t nid; void *fn; } hooks[] = {
-		{ NID_AUDIO_OUTPUT, on_audio_output },
-		{ NID_AUDIO_OPEN_PORT, on_audio_open },
-		{ NID_AUDIO_RELEASE, on_audio_release },
-	};
-	for (int i = 0; i < 3; i++)
-		audio_uid[i] = taiHookFunctionExportForKernel(KERNEL_PID, &audio_ref[i], "SceAudio", AUDIO_USER_LIB,
-			hooks[i].nid, hooks[i].fn);
+	audio_uid = taiHookFunctionExportForKernel(KERNEL_PID, &audio_ref, "SceAudio", AUDIO_USER_LIB,
+		NID_AUDIO_OUTPUT, on_audio_output);
+	audio_hooked = audio_uid >= 0;
+	rate_port = -1;
+}
+
+static int unhook_audio(void) {
+	int rc = audio_uid >= 0 ? taiHookReleaseForKernel(audio_uid, audio_ref) : 0;
+	audio_uid = -1;
+	audio_hooked = 0;
+	return rc;
 }
 
 static void hook_power(void) {
-	static const struct { int slot; uint32_t lib, nid; void *fn; const char *name; } hooks[] = {
-		{ 0, POWER_USER_LIB, NID_SUSPEND, on_suspend, "suspend" },
-		{ 3, POWER_USER_LIB, NID_DISPLAY_ON, on_display_on, "display on" },
+	static const struct { int slot; uint32_t lib, nid; void *fn; } hooks[] = {
+		{ 0, POWER_USER_LIB, NID_SUSPEND, on_suspend },
+		{ 3, POWER_USER_LIB, NID_DISPLAY_ON, on_display_on },
 	};
 	for (unsigned i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++) {
 		int k = hooks[i].slot;
 		hook_uid[k] = taiHookFunctionExportForKernel(KERNEL_PID, &hook_ref[k], "ScePower",
 			hooks[i].lib, hooks[i].nid, hooks[i].fn);
-		say("hook %s: 0x%08X\n", hooks[i].name, hook_uid[k]);
+	}
+	touch_uid = taiHookFunctionExportForKernel(KERNEL_PID, &touch_ref, "SceTouch", TOUCH_DRIVER_LIB,
+		NID_TOUCH_SET_ENABLE_FLAG, on_touch_enable);
+	sysevent_uid = ksceKernelRegisterSysEventHandler("zz_engram_sysevent", on_sysevent, NULL);
+	power_hooked = 1;
+}
+
+static void unhook_power(void) {
+	power_hooked = 0;
+	for (int k = 0; k < HOOKS_MAX; k++)
+		if (hook_uid[k] > 0) {
+			taiHookReleaseForKernel(hook_uid[k], hook_ref[k]);
+			hook_uid[k] = 0;
+		}
+	if (touch_uid >= 0)
+		taiHookReleaseForKernel(touch_uid, touch_ref);
+	touch_uid = -1;
+	if (sysevent_uid >= 0)
+		ksceKernelUnregisterSysEventHandler(sysevent_uid);
+	sysevent_uid = -1;
+	/* Nothing's watched now: the screen as on, nothing pending. */
+	screen_off = 0;
+	suspending = 0;
+	holding = 0;
+	sleep_asked = 0;
+	sleep_passed_at = 0;
+	sleep_for_dark = 0;
+}
+
+/* From the thread, every 250 ms, not while suspending. */
+static void arm_hooks(SceInt64 now) {
+	int fresh = music_reported_on(now), r = music_report;
+	int known = fresh && music_known();
+	int legacy = fresh && !known; /* an Engram that can't read SceShell's state: in while its setting's on */
+	int want_audio = legacy || (known && (r == (MUSIC_KNOWN | MUSIC_PLAYING) || r == (MUSIC_KNOWN | MUSIC_NO_HOLD)));
+	int want_power = legacy || (known && r == (MUSIC_KNOWN | MUSIC_PLAYING)) || holding || sleep_asked ||
+	                 sleep_passed_at;
+
+	if (want_audio) {
+		audio_unwanted_from = 0;
+		if (!audio_hooked) {
+			hook_audio();
+			say("%lld ms: music playing (report 0x%X): audio hook in 0x%08X\n", now / 1000, r, audio_uid);
+		}
+	} else if (audio_hooked) {
+		if (!audio_unwanted_from)
+			audio_unwanted_from = now;
+		if (now - audio_unwanted_from >= UNHOOK_AFTER_US && !audio_in_use &&
+		    (now - audio_call_at >= AUDIO_IDLE_US || now - audio_unwanted_from >= AUDIO_GIVE_UP_US)) {
+			int rc = unhook_audio();
+			say("%lld ms: music not playing (report 0x%X): audio hook out 0x%08X\n", now / 1000, r, rc);
+		}
+	}
+
+	if (want_power) {
+		power_unwanted_from = 0;
+		if (!power_hooked) {
+			hook_power();
+			say("%lld ms: music playing (report 0x%X): suspend 0x%08X, display on 0x%08X, touch 0x%08X, "
+				"system events 0x%08X in\n", now / 1000, r, hook_uid[0], hook_uid[3], touch_uid, sysevent_uid);
+		}
+	} else if (power_hooked) {
+		if (!power_unwanted_from)
+			power_unwanted_from = now;
+		if (now - power_unwanted_from >= UNHOOK_AFTER_US && !power_in_use && !suspending && !resume_steps &&
+		    (!sysevent_at || now - sysevent_at >= RESUME_SETTLE_US)) {
+			write_notes(); /* what the hooks noted, before they go */
+			unhook_power();
+			say("%lld ms: music not playing (report 0x%X): power hooks out: the system's own sleep\n",
+				now / 1000, r);
+		}
 	}
 }
 
 static void write_notes(void) {
+	if (quiet())
+		return; /* the notes wait in their ring till the screen's back */
 	while (notes_tail < notes_head) {
 		Note *n = &notes[notes_tail % NOTES_MAX];
 		int count = n->count;
 		if (n->kind == NOTE_MUSIC_REPORT)
-			say("%lld ms: Engram says the music is %s", n->first / 1000,
-				n->a == MUSIC_PLAYING ? "playing" : n->a == MUSIC_STOPPED ? "stopped" :
-				n->a == MUSIC_PAUSED ? "paused" :
-				n->a == MUSIC_UNKNOWN ? "not read (lock screen down)" : "not its business (setting off)");
-		else if (n->kind == NOTE_AUDIO)
-			say("%lld ms: music audio: SceShell's BGM port %d opened, %d frames, %d Hz, mode %d",
-				n->first / 1000, n->a, n->b, n->c, n->d);
+		{
+			int known = n->a != MUSIC_OFF && (n->a & MUSIC_KNOWN), st = known ? n->a & 0xF : n->a;
+			say("%lld ms: Engram says the music is %s%s", n->first / 1000,
+				n->a == MUSIC_OFF ? "not its business (setting off)" :
+				st == MUSIC_PLAYING ? "playing" : st == MUSIC_STOPPED ? "stopped" :
+				st == MUSIC_PAUSED ? "paused" : st == MUSIC_NO_HOLD && known ? "playing (setting off: no hold)" :
+				st == MUSIC_UNKNOWN ? "not read (lock screen down)" : "?",
+				known ? " (SceShell's own state)" : "");
+		}
 		else if (n->kind == NOTE_KEYS)
 			say("%lld ms: keyboard: L and R held: the system's keys till the next boot", n->first / 1000);
+		else if (n->kind == NOTE_HOLD && n->a == HOLD_PASSED)
+			say("%lld ms: a suspend from SceShell: through (music report %d)", n->first / 1000, n->b);
+		else if (n->kind == NOTE_SCREEN)
+			say("%lld ms: screen %s", n->first / 1000, n->a ? "on" : "off");
+		else if (n->kind == NOTE_SLEEP)
+			say("%d ms: asleep: %d suspend steps, the last 0x%X%s; waking at %lld ms (0x%X)", n->c, n->a, n->b,
+				n->b == SUSPEND_LAST_USUAL ? "" : " (not the usual last)", n->first / 1000, n->d);
+		else if (n->kind == NOTE_RESUMED)
+			say("%d ms: awake: %d resume steps to %d ms, the last 0x%X%s", n->c, n->a, n->d, n->b,
+				n->b == RESUME_LAST_USUAL ? "" : " (not the usual last)");
 		else if (n->kind == NOTE_HOLD)
 			say("%lld ms: music: %s (0x%08X)", n->first / 1000,
 				n->a == HOLD_START ? "screen off in place of the suspend" :
 				n->a == HOLD_WAKE ? "power button: screen on again" :
-				n->a == HOLD_SCREEN_BACK ? "screen back on: hold over" : "nothing to hold for: suspending after all",
+				n->a == HOLD_SCREEN_BACK ? "screen back on: hold over" :
+				n->a == HOLD_SLEEP_PASSED ? "the suspend asked for after the music stopped: going through" :
+				n->a == HOLD_NO_SLEEP ? "no sleep after the music stopped: screen on" : "hold",
 				n->b);
 		else
 			say("%lld ms: note %d (%d, %d)", n->first / 1000, n->kind, n->a, n->b);
@@ -608,12 +1025,93 @@ static void write_notes(void) {
 	}
 }
 
+/* The wall clock, in microseconds (0 if it can't be read). */
+static SceInt64 wall_us(void) {
+	SceRtcTick t;
+	if (ksceRtcGetCurrentTick(&t) < 0)
+		return 0;
+	return (SceInt64)t.tick;
+}
+
+static void say_clock(SceInt64 now, const char *what) {
+	SceDateTime d;
+	if (ksceRtcGetCurrentClockLocalTime(&d) < 0)
+		return;
+	say("%lld ms: %s at %02d:%02d:%02d, battery %d%%%s\n", now / 1000, what, d.hour, d.minute, d.second,
+		kscePowerGetBatteryLifePercent(), kscePowerIsBatteryCharging() ? ", charging" : "");
+}
+
+/*
+ * The kernel plugins loaded, and the memory each one's code and data take
+ * (its segments): for a log sent in with a crash, what else was there. The
+ * module manager's kernel library has another NID on 3.60 than on 3.63 and
+ * up, so both are tried. Kernel memory isn't SceShell's: SceShell's own
+ * plugins are listed by Engram in its log.
+ */
+int module_get_export_func(SceUID pid, const char *modname, uint32_t libnid, uint32_t funcnid, uintptr_t *func);
+typedef int (*ModuleListFn)(SceUID pid, int flags1, int flags2, SceUID *modids, SceSize *num);
+typedef int (*ModuleInfoFn)(SceUID pid, SceUID modid, SceKernelModuleInfo *info);
+#define MODULES_MAX 128
+static SceUID module_ids[MODULES_MAX];
+static SceKernelModuleInfo module_info;
+
+static int starts_with(const char *s, const char *head) {
+	while (*head)
+		if (*s++ != *head++)
+			return 0;
+	return 1;
+}
+
+static void log_kernel_modules(void) {
+	uintptr_t list_fn = 0, info_fn = 0;
+	if (module_get_export_func(KERNEL_PID, "SceKernelModulemgr", 0xC445FA63, 0x97CF7B4E, &list_fn) < 0 ||
+	    module_get_export_func(KERNEL_PID, "SceKernelModulemgr", 0xC445FA63, 0xD269F915, &info_fn) < 0) {
+		list_fn = info_fn = 0;
+		if (module_get_export_func(KERNEL_PID, "SceKernelModulemgr", 0x92C9FFC2, 0xB72C75A4, &list_fn) < 0 ||
+		    module_get_export_func(KERNEL_PID, "SceKernelModulemgr", 0x92C9FFC2, 0xDAA90093, &info_fn) < 0) {
+			say("kernel plugins: the module list isn't to be had\n");
+			return;
+		}
+	}
+	SceSize count = MODULES_MAX;
+	int rc = ((ModuleListFn)list_fn)(KERNEL_PID, 0x7FFFFFFF, 1, module_ids, &count);
+	if (rc < 0) {
+		say("kernel plugins: module list 0x%08X\n", rc);
+		return;
+	}
+	unsigned system_n = 0, system_kb = 0, plugin_n = 0, plugin_kb = 0;
+	for (SceSize i = 0; i < count && i < MODULES_MAX; i++) {
+		memset(&module_info, 0, sizeof(module_info));
+		module_info.size = sizeof(module_info);
+		if (((ModuleInfoFn)info_fn)(KERNEL_PID, module_ids[i], &module_info) < 0)
+			continue;
+		unsigned bytes = 0;
+		for (int k = 0; k < 4; k++)
+			bytes += module_info.segments[k].memsz;
+		const char *path = module_info.path;
+		if (!path[0] || starts_with(path, "os0:") || starts_with(path, "vs0:") || starts_with(path, "bootfs:") ||
+		    starts_with(path, "sd0:")) {
+			system_n++;
+			system_kb += (bytes + 1023) / 1024;
+			continue;
+		}
+		plugin_n++;
+		plugin_kb += (bytes + 1023) / 1024;
+		say("kernel plugin: %s, %u KB (%s)\n", module_info.module_name, (bytes + 1023) / 1024, path);
+	}
+	say("kernel plugins: %u, %u KB in all; and %u system modules, %u KB\n", plugin_n, plugin_kb, system_n, system_kb);
+}
+
 static int kernel_thread(SceSize args, void *argp) {
 	(void)args; (void)argp;
 	ksceKernelDelayThread(20 * 1000 * 1000);
 
 	ksceIoMkdir("ur0:data/engram", 0777);
 	ksceIoRemove(OLD_REPORT);
+	/* The last boot's log is kept beside it, so a boot after a crash (or a
+	 * flat battery) still has the log of what went before. */
+	ksceIoRemove(PREV_REPORT);
+	ksceIoRename(REPORT, PREV_REPORT);
 	if (logging_on()) { /* a fresh log each boot */
 		SceUID fd = ksceIoOpen(REPORT, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
 		if (fd >= 0)
@@ -621,26 +1119,56 @@ static int kernel_thread(SceSize args, void *argp) {
 	}
 
 	say("engram_kernel, firmware 0x%08X\n", ksceKernelSysrootGetSystemSwVersion());
-	hook_power();
-	hook_touch();
-	say("music audio: hooks 0x%08X 0x%08X 0x%08X\n", audio_uid[0], audio_uid[1], audio_uid[2]);
+	say_clock(ksceKernelGetSystemTimeWide(), "boot");
+	log_kernel_modules();
+	say("music: hooks in only while Engram says the music plays\n");
+	find_bright();
+	say("screen: %s\n", bright_fn ? "the brightness reader tells it's off with the hooks out" : "no brightness reader (no screen?): taken as on");
 	say("keyboard: open hook 0x%08X, %s\n", keys_uid,
 		keys_on ? "serving " KEYS_RCO : "no " KEYS_RCO ": the system's keys");
 
 	/* Write what was noted, every 2 s. */
-	SceInt64 wrote_at = 0;
+	SceInt64 wrote_at = 0, dark_said_at = 0;
+	SceInt64 sys_was = ksceKernelGetSystemTimeWide(), wall_was = wall_us();
 	for (;;) {
 		ksceKernelDelayThread(250 * 1000);
+		if (suspending)
+			continue; /* the clocks as they were: the jump is seen on the way back */
+		SceInt64 now = ksceKernelGetSystemTimeWide(), wall = wall_us();
+		/* The wall clock ran on past the system's time: the console slept
+		 * (the system's time stands still while it sleeps). */
+		if (wall_was && wall && (wall - wall_was) - (now - sys_was) > 3 * 1000 * 1000) {
+			write_notes(); /* what came before the sleep, first */
+			if (woke_at < now - 2 * 1000 * 1000) {
+				woke_at = now;
+				wakes++;
+			}
+			say("%lld ms: slept for %lld s by the wall clock\n", now / 1000,
+				((wall - wall_was) - (now - sys_was)) / 1000000);
+			say_clock(now, "woke");
+		}
+		sys_was = now;
+		wall_was = wall;
 		check_hold();
-		SceInt64 now = ksceKernelGetSystemTimeWide();
+		arm_hooks(now);
+		panel_dark = screen_dark() && !power_hooked;
+		if (resume_steps && (resume_last_id == RESUME_LAST_USUAL || now - resume_last_at > 15 * 1000 * 1000)) {
+			note4(NOTE_RESUMED, resume_steps, resume_last_id, resume_from_ms, (int)(resume_last_at / 1000));
+			resume_steps = 0;
+		}
+		if (screen_off && !holding && now - dark_said_at >= 60 * 1000 * 1000 &&
+		    now - screen_off_since >= 60 * 1000 * 1000) {
+			dark_said_at = now;
+			say("%lld ms: awake with the screen off %lld s (music report %d)\n", now / 1000,
+				(now - screen_off_since) / 1000000, music_report);
+			say_clock(now, "still dark");
+		}
 		if (now - wrote_at < 2 * 1000 * 1000)
 			continue;
 		wrote_at = now;
-		int was_on = keys_on;
-		keys_on = keys_file_there();
-		if (keys_on != was_on)
-			say("%lld ms: keyboard: %s\n", now / 1000, keys_on ? "Engram's keys are back" : "the system's keys now");
 		write_notes();
+		if (!quiet())
+			write_dark_lines();
 	}
 	return 0;
 }
@@ -649,7 +1177,6 @@ int _start(SceSize, void *) __attribute__((weak, alias("module_start")));
 int module_start(SceSize args, void *argp) {
 	(void)args; (void)argp;
 	hook_keys(); /* now, not in the thread: SceShell loads the keyboard as it starts */
-	hook_audio(); /* and opens its music port */
 	SceUID thid = ksceKernelCreateThread("EngramKernel", kernel_thread, 0x3C, 0x2000, 0, 0, NULL);
 	if (thid >= 0)
 		ksceKernelStartThread(thid, 0, NULL);

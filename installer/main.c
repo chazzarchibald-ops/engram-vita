@@ -52,6 +52,7 @@
 #include "net.h"
 #include "qrcodegen/qrcodegen.h"
 #include "fontbrowser.h"
+#include "fonttrim.h"
 #include "gcatalog.h"
 #include "projects.h"
 #include "tap.h"
@@ -576,6 +577,14 @@ static bool install(void) {
 	sceIoRemove(DATA_DIR "/booting");
 	if (was_off)
 		log_add(COLOR_TEXT, "Engram was turned off by its failsafe: it's on again.");
+	int trimmed = 0, trim_failed = 0;
+	font_trim_all(&trimmed, &trim_failed);
+	if (trimmed)
+		log_add(COLOR_TEXT, "Trimmed %d font%s to their Latin letters for the home screen.", trimmed,
+		        trimmed == 1 ? "" : "s");
+	if (trim_failed)
+		log_add(COLOR_WARN, "Couldn't trim %d font%s: the home screen uses the whole one.", trim_failed,
+		        trim_failed == 1 ? "" : "s");
 	log_add(COLOR_GOOD, "Done. Restart the Vita to start Engram.");
 	return true;
 }
@@ -1500,6 +1509,21 @@ static int redraw_thread(SceSize args, void *argp) {
 	return 0;
 }
 
+// Fonts put in Engram's folder some other way (FTP, VitaShell) get their home
+// screen copy as the installer starts, on a thread of its own (fonttrim.h).
+static int trim_thread(SceSize args, void *argp) {
+	(void)args, (void)argp;
+	int done = 0, failed = 0;
+	font_trim_all(&done, &failed);
+	return sceKernelExitDeleteThread(0);
+}
+
+static void trim_start(void) {
+	SceUID t = sceKernelCreateThread("engram_fonttrim", trim_thread, 0x10000100 + 20, 64 * 1024, 0, 0, NULL);
+	if (t >= 0)
+		sceKernelStartThread(t, 0, NULL);
+}
+
 static bool redraw_start(void) {
 	redraw_wake = sceKernelCreateSema("engram_redraw", 0, 0, 1, NULL);
 	SceUID thread = sceKernelCreateThread("engram_redraw", redraw_thread, 0x10000100, 256 * 1024, 0, 0, NULL);
@@ -1530,6 +1554,7 @@ int main(void) {
 	read_buttons();
 	engram_state = engram_installed();
 	bool threaded = redraw_start(); // (without it, redraws happen here as they used to)
+	trim_start();
 	live_start(LIVE, PROJECT_COUNT);
 	FbSetup fb = {btn_enter, btn_back, enter_name, back_name, VERSION_TEXT, fonts_present};
 	fb_setup(&fb);

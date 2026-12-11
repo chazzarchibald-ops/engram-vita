@@ -32,9 +32,11 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
 #include <psp2/touch.h>
 #include <taihen.h>
 
@@ -1034,6 +1036,13 @@ extern "C" int engram_kernel_music(int state);
 extern "C" int engram_kernel_cover(int request);
 extern "C" int engram_kernel_level(int request);
 enum { KMUSIC_OFF = -1, KMUSIC_STOPPED = 0, KMUSIC_PLAYING = 1, KMUSIC_UNKNOWN = 2, KMUSIC_PAUSED = 3 };
+// With SceShell's own play state read (shell_state_entry, 3.65): the report
+// is KMUSIC_KNOWN | the state, or KMUSIC_KNOWN | KMUSIC_NO_HOLD for music
+// playing with Keep Playing When Screen Off off; the kernel plugin's hooks
+// are then in only while the music plays.
+#define KMUSIC_KNOWN 0x10
+#define KMUSIC_NO_HOLD 4
+static volatile uint32_t shell_state_at; // the play state's address in this SceShell; 0: not read
 
 #define UNRESOLVED_STUB 0x00010008 // the stub's first word till the loader links it
 
@@ -1064,14 +1073,61 @@ static int kernel_level(int request) {
 	return known ? engram_kernel_level(request) : -1;
 }
 
+// engram_kernel_music's return, from a kernel plugin newer than 2.0's: the
+// screen's off for the music, and the music's stopped, so the suspend the
+// power button asked for is due. It's asked for here, from SceShell, the way
+// SceShell asked: asked for by the kernel plugin's own thread, in 2.0, the
+// console didn't sleep, and ran on in the dark till the battery was flat.
+#define KHOLD_HOLDING    1
+#define KHOLD_SLEEP      2
+#define KHOLD_SCREEN_OFF 4 // a kernel plugin newer than 2.0's: the screen's off
+
+volatile int engram_dark;
+static volatile int kmusic_sent = -2; // the last report sent (-2: none yet)
+
 static void kernel_music(int state) {
 	static int logged = -2;
+	static bool asked;
 	if (!kernel_present())
 		return; // no kernel plugin
+	kmusic_sent = state;
 	int rc = engram_kernel_music(state);
 	if (state != logged) {
 		logged = state;
 		log_line("music player: told the kernel plugin %d: 0x%08X\n", state, rc);
+	}
+	int dark = rc >= 0 && (rc & KHOLD_SCREEN_OFF) ? 1 : 0;
+	if (dark != engram_dark) {
+		engram_dark = dark;
+		log_line(dark ? "screen off: Engram's drawing rests\n" : "screen on: Engram's drawing is back\n");
+	}
+	if (rc >= 0 && (rc & KHOLD_SLEEP)) {
+		if (!asked) {
+			asked = true;
+			int r = scePowerRequestSuspend();
+			log_line("music player: the music's stopped with the screen off: suspend 0x%08X\n", r);
+		}
+	} else {
+		asked = false;
+	}
+}
+
+// While Engram rests in the dark, SceShell's frame asks the kernel plugin
+// whether the screen's back, every other frame, with the music report the
+// thread last sent (sent again, it changes nothing). Left to the music
+// thread, it was known 6.4 s after the screen came back from a sleep: the
+// thread's reads of the music service waited for the console's resume to
+// finish, and the lock screen showed the Live Area's font till then, as its
+// texts weren't moved to its own (the user, 2026-12-10: every wake).
+void kernel_dark_poll(void) {
+	static unsigned calls;
+	int state = kmusic_sent;
+	if (!engram_dark || state == -2 || (++calls & 1) || !kernel_present())
+		return;
+	int rc = engram_kernel_music(state);
+	if (rc >= 0 && !(rc & KHOLD_SCREEN_OFF) && engram_dark) {
+		engram_dark = 0;
+		log_line("screen on: Engram's drawing is back (seen at SceShell's frame)\n");
 	}
 }
 
@@ -1223,7 +1279,8 @@ static int thread_entry(SceSize, void *) {
 				idle_ticks = 0;
 				check_music_app();
 			}
-			kernel_music(keep_on ? KMUSIC_UNKNOWN : KMUSIC_OFF);
+			if (!shell_state_at)
+				kernel_music(keep_on ? KMUSIC_UNKNOWN : KMUSIC_OFF);
 			was_up = false;
 			prev_state = -1;
 			sceKernelDelayThread(250 * 1000);
@@ -1301,15 +1358,23 @@ static int thread_entry(SceSize, void *) {
 		__sync_synchronize();
 		writing = 0;
 		seq = seq + 1;
-		mem_watch("the music thread, after reading the service");
+		if (!engram_dark)
+			mem_watch("the music thread, after reading the service");
 		keep_playing(&latest);
-		// Paused (a song loaded, state 10) holds the screen off too, so play
-		// works again when it's back on; idle (state 0) lets the console sleep.
-		kernel_music(!keep_on ? KMUSIC_OFF
-		             : latest.state == STATE_PLAYING || replay_tries ? KMUSIC_PLAYING
-		             : latest.has_track && latest.state != 0         ? KMUSIC_PAUSED
-		                                                             : KMUSIC_STOPPED);
-		update_flow(&latest);
+		// Only playing holds the screen off (the kernel plugin also hears the
+		// music itself); paused or stopped, the console sleeps as it would.
+		// (SceShell's own play state, when it's read, is reported by
+		// shell_state_entry instead, from any screen.)
+		if (!shell_state_at)
+			kernel_music(!keep_on ? KMUSIC_OFF
+			             : latest.state == STATE_PLAYING || replay_tries ? KMUSIC_PLAYING
+			             : latest.has_track && latest.state != 0         ? KMUSIC_PAUSED
+			                                                             : KMUSIC_STOPPED);
+		// The next song's cover, its colours, its neighbours: made as the
+		// screen comes back, not in the dark (the song key it's compared with
+		// isn't moved on, so the change is still seen then).
+		if (!engram_dark)
+			update_flow(&latest);
 		if ((r1 || r2) && logs < 4) {
 			logs++;
 			log_line("music player: status 0x%08X, track info 0x%08X\n", r1, r2);
@@ -1322,6 +1387,65 @@ static int thread_entry(SceSize, void *) {
 	return 0;
 }
 
+// ---- SceShell's own play state ----
+//
+// SceShell plays the music itself (its SceShellMusicCore threads); the Music
+// app is only a remote. Its play state is a word in its own memory, read
+// here four times a second from any screen, the screen off included, and
+// told to the kernel plugin, which keeps its hooks in only while the music
+// plays (the user, 2026-12-10: paused, stopped or no music, the console
+// sleeps as if Engram weren't there). A plain read: nothing's asked of the
+// music service, which waited ~6 s through a wake.
+//
+// The word (3.65's dump, 0x816296DC), its low byte: 3 playing, 2 paused,
+// 0 stopped (6 s after a pause at the end of the list), 1 nothing played
+// since boot. It followed every play and pause from the Music app, the
+// quick menu and the lock screen, and with the screen off (memory probe,
+// 2026-12-10). Read only from 3.65's SceShell with its data segment the
+// dump's size; any other SceShell, and the music's reported as before.
+#define SS_DUMP_DATA 0x81600D80u // the dump's data segment
+#define SS_DATA_SIZE 0x93FBCu
+#define SS_PLAY_STATE 0x816296DCu
+#define SS_EVERY_US (250 * 1000)
+
+static int shell_state_entry(SceSize, void *) {
+	int logged = -2;
+	while (running) {
+		uint32_t word = *(volatile uint32_t *)shell_state_at;
+		int low = (int)(word & 0xFF);
+		int play = low == 3 ? KMUSIC_PLAYING : low == 2 ? KMUSIC_PAUSED : KMUSIC_STOPPED;
+		if (play != logged) {
+			logged = play;
+			log_line("shell music: %s (0x%08X)%s\n",
+			         play == KMUSIC_PLAYING ? "playing" : play == KMUSIC_PAUSED ? "paused" : "stopped",
+			         (unsigned)word, engram_dark ? ", screen off" : "");
+		}
+		kernel_music(keep_on ? KMUSIC_KNOWN | play
+		             : play == KMUSIC_PLAYING ? KMUSIC_KNOWN | KMUSIC_NO_HOLD : KMUSIC_OFF);
+		sceKernelDelayThread(SS_EVERY_US);
+	}
+	return 0;
+}
+
+static void shell_state_start(void) {
+	tai_module_info_t tinfo;
+	tinfo.size = sizeof(tinfo);
+	SceKernelModuleInfo info;
+	info.size = sizeof(info);
+	if (taiGetModuleInfo("SceShell", &tinfo) < 0 || tinfo.module_nid != 0x5549BF1Fu /* 3.65 */ ||
+	    sceKernelGetModuleInfo(tinfo.modid, &info) < 0 || info.segments[1].memsz != SS_DATA_SIZE) {
+		log_line("shell music: not 3.65's SceShell: the music's read from the lock screen, as before\n");
+		return;
+	}
+	shell_state_at = (uint32_t)info.segments[1].vaddr + (SS_PLAY_STATE - SS_DUMP_DATA);
+	SceUID th = sceKernelCreateThread("engram_shell_music", shell_state_entry, 0xBF, 0x2000, 0, 0, NULL);
+	log_line("shell music: play state at 0x%08X, thread 0x%08X\n", (unsigned)shell_state_at, th);
+	if (th >= 0)
+		sceKernelStartThread(th, 0, NULL);
+	else
+		shell_state_at = 0;
+}
+
 void music_start(void) {
 	running = 1;
 	sceIoRemove("ur0:data/engram/cover_k.png"); // an older build's single cover, unused since the five slots
@@ -1329,6 +1453,7 @@ void music_start(void) {
 	log_line("music player thread: 0x%08X\n", music_thread);
 	if (music_thread >= 0)
 		sceKernelStartThread(music_thread, 0, NULL);
+	shell_state_start();
 }
 
 void music_stop(void) {
@@ -4041,6 +4166,20 @@ static void music_frame_inner(bool enabled, bool when_paused, bool keep_playing_
 		drop_covers();
 		return;
 	}
+	// The screen's off (music held on or not): nothing to draw for. The player
+	// hides, which stops Color Flow's and the pulse's readings, the visualizer
+	// stops reading the music, and the covers are let go; all of it comes back
+	// as the screen does. lock_up stays as it is: the music thread still reads
+	// the music for the kernel plugin, which needs that to hold the screen off.
+	if (engram_dark) {
+		if (built_for) {
+			show(false);
+			colors_frame(false, color_mode, see_through);
+			vis_frame(plugin, false, vis);
+		}
+		drop_covers();
+		return;
+	}
 	if (!built_for && !build(plugin, scene))
 		return;
 
@@ -4531,7 +4670,12 @@ void music_frame(bool enabled, bool when_paused, bool keep_playing_on, int color
 		window_at = t1;
 	if (t1 - window_at < 15 * 1000 * 1000)
 		return;
-	if (latest.state == STATE_PLAYING || lock_up) {
+	// In the dark, one line a minute rather than four.
+	static unsigned dark_windows;
+	bool quiet = engram_dark && (++dark_windows & 3) != 0;
+	if (!engram_dark)
+		dark_windows = 0;
+	if (!quiet && (latest.state == STATE_PLAYING || lock_up)) {
 		SceKernelFreeMemorySizeInfo mem;
 		sceClibMemset(&mem, 0, sizeof(mem));
 		mem.size = sizeof(mem);
@@ -4550,6 +4694,7 @@ void music_frame(bool enabled, bool when_paused, bool keep_playing_on, int color
 // ---- Lock Screen > Fluid: its plane, behind the clock (fluid.cpp runs it) ----
 
 #define ID_FLUID_LOCK 0x454C5544
+#define LOCK_FONT_WAIT 30 // frames, about 1 s
 static ui::Widget *fluid_lock_plane;
 static ui::Scene *fluid_lock_scene;
 
@@ -4590,12 +4735,23 @@ void lock_fluid_frame(bool on, bool in_games) {
 	on = on && (in_games || !game_running);
 	Plugin *plugin = Plugin::Find(LOCK_PLUGIN);
 	ui::Scene *scene = looks_like_object(plugin) ? lock_scene(plugin) : NULL;
+	static unsigned font_waits; // frames Fluid waited for the lock screen's font
 	if (scene != fluid_lock_scene) {
 		fluid_lock_plane = NULL; // went with its scene
 		fluid_lock_scene = scene;
+		font_waits = 0;
 	}
 	if (!scene || !scene->IsVisible())
 		return;
+	// The lock screen's own font first (shell.cpp, lock_font_waiting): Fluid
+	// starting took SceShell's frames as the lock screen first came up, and its
+	// text showed the Live Area's font for about 3 s (2026-12-10). At most
+	// LOCK_FONT_WAIT frames; up meanwhile, without its smoke.
+	if (!fluid_lock_plane && on && font_waits < LOCK_FONT_WAIT && lock_font_waiting()) {
+		font_waits++;
+		fluid_show(FLUID_LOCK, NULL, false);
+		return;
+	}
 	// Up: told even with its smoke off, so the home screen's rests under it.
 	if (!fluid_lock_plane && on) {
 		ui::Widget *clock_layer = find_widget(scene, LOCK_CLOCK_LAYER, 0);
