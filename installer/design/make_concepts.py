@@ -474,12 +474,20 @@ def concept_fan():
     img = img.convert('RGB')
     d = ImageDraw.Draw(img)
     wordmark(d, 34, 92)
-    text(d, 38, 330, 'WHAT’S IN 2.0', body(11), ACCENT, spacing=3)
-    lines = ['A music player on the lock screen, with', 'coverflow, Color Flow and Music Pulse.',
-             'Visualizers, Fluid smoke, Quick Menu covers,', 'loading animations, fonts everywhere, and',
-             'new scroll and app page animations.']
+    text(d, 38, 330, 'WHAT’S IN 2.1', body(11), ACCENT, spacing=3)
+    lines = ['Sleep fixes: no more reboots or the Vita', 'turning itself off, on 3.60 and 3.65.',
+             'Home screen fonts are trimmed, so they', 'take far less of its memory.']
     for k, line in enumerate(lines):
         text(d, 38, 352 + k * 20, line, body(13), DIM)
+    # Every feature to date, top right: right of the Start gate (it ends at
+    # x 568 here), below the page curl (to y 85) and above the cards (y 300).
+    text(d, 586, 104, 'FEATURES', body(11), ACCENT, spacing=3)
+    columns = [['Scroll Animations', 'Motion Depth', 'Icon Placement', 'App Page Animation',
+                'Loading Animations', 'Fonts'],
+               ['Music Player', 'Visualizer', 'Fluid', 'Color Flow', 'Music Pulse', 'Quick Menu Covers']]
+    for c, items in enumerate(columns):
+        for k, item in enumerate(items):
+            text(d, 586 + c * 130, 126 + k * 19, item, body(11), DIM)
     bg = finish(img, BG_W, BG_H)
 
     arr = gradient(GATE_W, GATE_H, (12, 12, 26), (30, 30, 64))
