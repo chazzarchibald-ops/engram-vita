@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define ENGRAM_VERSION "2.0"
+#define ENGRAM_VERSION "2.1"
 
 // Shadows and Wallpaper Parallax are shelved: neither worked on the console
 // (1.2 to 1.6, see README). Their code stays; set this to 0 to bring them back.

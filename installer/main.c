@@ -59,7 +59,7 @@
 #include "ui.h"
 #include "update.h"
 
-#define INSTALLER_VERSION "2.0"
+#define INSTALLER_VERSION "2.1"
 #ifdef UPDATE_TEST_TAG
 #define VERSION_TEXT "Update test  -  Installer " INSTALLER_VERSION "  -  Engram " ENGRAM_VERSION
 #else
