@@ -240,8 +240,10 @@ enum { MUSIC_OFF = -1, MUSIC_STOPPED = 0, MUSIC_PLAYING = 1, MUSIC_UNKNOWN = 2, 
  * a hold they started is still ending): paused, stopped or no music, none of
  * them is there, and the console suspends and sleeps as if this module
  * weren't loaded (the user, 2026-12-10). An Engram that can't read the state
- * (another firmware's SceShell) reports as before, without MUSIC_KNOWN, and
- * the hooks are in while its Keep Playing When Screen Off is on.
+ * (another firmware's SceShell, or Engram 2.0) reports as before, without
+ * MUSIC_KNOWN, and the hooks are in only while it says the music plays,
+ * which it reads on the lock screen: kept in through every sleep, as 2.0
+ * did, a 3.60 Vita rebooted out of a sleep with paused music (2026-12-10).
  */
 #define MUSIC_KNOWN   0x10
 #define MUSIC_NO_HOLD 4
@@ -275,6 +277,7 @@ static volatile SceInt64 holding_since, heard_at;
 static volatile int sleep_asked;         /* the hold's over: the next suspend from SceShell goes through */
 static volatile SceInt64 sleep_asked_at, sleep_passed_at;
 static volatile int sleep_for_dark;      /* that suspend's asked for by the dark watch, not a hold */
+static volatile int sleep_for_stop;      /* that suspend's asked for by the stop watch (check_stopped), not a hold */
 
 /* The hooks that are in only while music plays (arm_hooks, below). */
 static volatile int power_hooked;        /* suspend, display on, touch, system events */
@@ -309,6 +312,7 @@ static void end_hold(const char *why) {
 		sleep_asked = 0;
 		sleep_passed_at = 0;
 		sleep_for_dark = 0;
+		sleep_for_stop = 0;
 		note(NOTE_HOLD, HOLD_SCREEN_BACK, 0);
 	}
 }
@@ -464,25 +468,85 @@ static void check_dark(SceInt64 now) {
 		now / 1000, (now - from) / 1000000, music_report, dark_asks);
 }
 
+/*
+ * The stop watch: the music stopped, or a song's paused, with the screen off
+ * and no hold. On 3.60 the power button never reaches the suspend hook: the
+ * screen went off with the music playing on and no hold began, so when the
+ * music paused nothing asked for the sleep, and the console stayed awake in
+ * the dark till the power button, 44 to 125 s (3.60 log, 2026-12-10). A song
+ * left paused with the screen off didn't sleep either, hooks out. So with
+ * SceShell's own play state read: the screen dark QUIET_SLEEP_US, the music
+ * not playing for as long, and a song paused, or one played while the screen
+ * was dark or just before: Engram's asked for the suspend, as at the end of
+ * a hold. Once a dark spell. The hooks aren't needed for it: a suspend the
+ * hook sees with no hold and nothing playing goes through.
+ */
+static SceInt64 played_at;      /* the music last played (SceShell's own state) */
+static SceInt64 dark_seen_from; /* the screen's been dark since (0: lit) */
+static int stop_asked;          /* asked this dark spell */
+
+static void check_stopped(SceInt64 now) {
+	int fresh = music_reported_on(now), r = music_report;
+	int known = fresh && music_known(), st = r & 0xF;
+	if (known && (st == MUSIC_PLAYING || st == MUSIC_NO_HOLD))
+		played_at = now;
+	if (!screen_dark()) {
+		dark_seen_from = 0;
+		stop_asked = 0;
+		return;
+	}
+	if (!dark_seen_from || woke_at > dark_seen_from) {
+		dark_seen_from = now; /* from here, or from the wake */
+		stop_asked = 0;
+	}
+	if (stop_asked || holding || sleep_asked || sleep_passed_at || !known)
+		return;
+	if (st != MUSIC_PAUSED && st != MUSIC_STOPPED)
+		return;
+	if (now - dark_seen_from < QUIET_SLEEP_US || (played_at && now - played_at < QUIET_SLEEP_US))
+		return;
+	if (st == MUSIC_STOPPED && (!played_at || played_at < dark_seen_from - QUIET_SLEEP_US))
+		return; /* nothing played this dark spell: the system's own sleep */
+	stop_asked = 1;
+	sleep_for_stop = 1;
+	sleep_asked_at = now;
+	sleep_asked = 1;
+	say("%lld ms: music: %s with the screen off %lld s, no hold (report 0x%X): asking Engram for the suspend\n",
+		now / 1000, st == MUSIC_PAUSED ? "paused" : "stopped", (now - dark_seen_from) / 1000000, r);
+}
+
 static void check_hold(void) {
 	SceInt64 now = ksceKernelGetSystemTimeWide();
+	check_stopped(now);
+	if (sleep_asked && sleep_for_stop && !screen_dark()) {
+		/* The screen's back before the sleep: someone's using it. */
+		sleep_asked = 0;
+		sleep_for_stop = 0;
+		say("%lld ms: music: the screen's back on: no suspend\n", now / 1000);
+		return;
+	}
 	if (sleep_asked || sleep_passed_at) {
 		SceInt64 since = sleep_asked ? sleep_asked_at : sleep_passed_at;
+		if (wakes && woke_at > since) {
+			/* It slept and it's back (3.60's suspend goes past the hook,
+			 * so it's seen by the wall clock, asked or not); with the
+			 * screen still off, the dark watch takes it from here. */
+			say("%lld ms: %s: slept as asked, and woke\n", now / 1000,
+				sleep_for_dark ? "dark" : "music");
+			sleep_asked = 0;
+			sleep_passed_at = 0;
+			sleep_for_dark = 0;
+			sleep_for_stop = 0;
+			dark_from = now;
+			return;
+		}
 		if (now - since < SLEEP_WAIT_US)
 			return;
 		int asked = sleep_asked, dark = sleep_for_dark;
-		int slept = !asked && wakes && woke_at > sleep_passed_at;
 		sleep_asked = 0;
 		sleep_passed_at = 0;
 		sleep_for_dark = 0;
-		if (slept) {
-			/* It slept, and came back up with the screen off: the dark
-			 * watch takes it from here. */
-			dark_from = now;
-			say("%lld ms: %s: slept, then woke with the screen off\n", now / 1000,
-				dark ? "dark" : "music");
-			return;
-		}
+		sleep_for_stop = 0;
 		/* No suspend asked for (2.0's Engram doesn't ask), or one went
 		 * through and the console never slept: the screen comes back on,
 		 * rather than leave the console awake in the dark. Back from a real
@@ -928,16 +992,19 @@ static void unhook_power(void) {
 	sleep_asked = 0;
 	sleep_passed_at = 0;
 	sleep_for_dark = 0;
+	sleep_for_stop = 0;
 }
 
 /* From the thread, every 250 ms, not while suspending. */
 static void arm_hooks(SceInt64 now) {
 	int fresh = music_reported_on(now), r = music_report;
 	int known = fresh && music_known();
-	int legacy = fresh && !known; /* an Engram that can't read SceShell's state: in while its setting's on */
+	/* An Engram that can't read SceShell's state: in while the lock screen's
+	 * read says the music plays. */
+	int legacy = fresh && !known && r == MUSIC_PLAYING;
 	int want_audio = legacy || (known && (r == (MUSIC_KNOWN | MUSIC_PLAYING) || r == (MUSIC_KNOWN | MUSIC_NO_HOLD)));
-	int want_power = legacy || (known && r == (MUSIC_KNOWN | MUSIC_PLAYING)) || holding || sleep_asked ||
-	                 sleep_passed_at;
+	int want_power = legacy || (known && r == (MUSIC_KNOWN | MUSIC_PLAYING)) || holding ||
+	                 (sleep_asked && !sleep_for_stop) || sleep_passed_at;
 
 	if (want_audio) {
 		audio_unwanted_from = 0;

@@ -97,7 +97,7 @@ These are from 2.0 on a 3.65 Vita, with Engram's settings in Righteous, a font s
 
 ## What's new in 2.1
 
-- **Sleep fixes with the kernel plugin:** its hooks are in only while music plays (Engram reads the home screen's own play state, on 3.65), so with no music the Vita suspends and sleeps as it would without Engram. Paused music no longer keeps the screen off, and the Vita no longer stays awake in the dark till its battery runs flat.
+- **Sleep fixes with the kernel plugin:** its hooks are in only while music plays (Engram reads the home screen's own play state, on 3.60 and 3.65), so with no music the Vita suspends and sleeps as it would without Engram. Paused music no longer keeps the screen off, the Vita sleeps 5 seconds after the music stops with the screen off, and it no longer stays awake in the dark till its battery runs flat.
 - **Engram rests while the screen is off**, music or not: Fluid, the player, Color Flow, Music Pulse, the visualizer and Loading Animations.
 - **Home screen fonts are trimmed** to their Latin letters by the installer, and take at most 96 KB of SceShell's memory together; the biggest is opened from its file.
 - The lock screen has its own font at once on every wake.

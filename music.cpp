@@ -1401,11 +1401,20 @@ static int thread_entry(SceSize, void *) {
 // 0 stopped (6 s after a pause at the end of the list), 1 nothing played
 // since boot. It followed every play and pause from the Music app, the
 // quick menu and the lock screen, and with the screen off (memory probe,
-// 2026-12-10). Read only from 3.65's SceShell with its data segment the
-// dump's size; any other SceShell, and the music's reported as before.
-#define SS_DUMP_DATA 0x81600D80u // the dump's data segment
-#define SS_DATA_SIZE 0x93FBCu
-#define SS_PLAY_STATE 0x816296DCu
+// 2026-12-10). 3.60's is the same code with its data 0x520 lower: the
+// code that reads it (3.65 0x8122C5A0: the table at 0x816296BC, its byte
+// at +0x20) matched once in 3.60's dump, at 0x8123ED58, building 0x8162919C,
+// and ten more of its neighbours moved by the same 0x520. Read only from a
+// SceShell with one of these NIDs and its data segment that size; any
+// other, and the music's reported as before.
+struct ShellState {
+	uint32_t nid, data_size, offset; // the play state's offset in the data segment
+	const char *fw;
+};
+static const ShellState shell_states[] = {
+    {0x5549BF1Fu, 0x93FBCu, 0x816296DCu - 0x81600D80u, "3.65"}, // dumps/shell_dump
+    {0x0552F692u, 0x93FACu, 0x816291BCu - 0x81600870u, "3.60"}, // dumps/shell_dump_360
+};
 #define SS_EVERY_US (250 * 1000)
 
 static int shell_state_entry(SceSize, void *) {
@@ -1432,12 +1441,18 @@ static void shell_state_start(void) {
 	tinfo.size = sizeof(tinfo);
 	SceKernelModuleInfo info;
 	info.size = sizeof(info);
-	if (taiGetModuleInfo("SceShell", &tinfo) < 0 || tinfo.module_nid != 0x5549BF1Fu /* 3.65 */ ||
-	    sceKernelGetModuleInfo(tinfo.modid, &info) < 0 || info.segments[1].memsz != SS_DATA_SIZE) {
-		log_line("shell music: not 3.65's SceShell: the music's read from the lock screen, as before\n");
+	const ShellState *known = NULL;
+	if (taiGetModuleInfo("SceShell", &tinfo) >= 0 && sceKernelGetModuleInfo(tinfo.modid, &info) >= 0)
+		for (unsigned i = 0; i < sizeof(shell_states) / sizeof(shell_states[0]); i++)
+			if (tinfo.module_nid == shell_states[i].nid && info.segments[1].memsz == shell_states[i].data_size)
+				known = &shell_states[i];
+	if (!known) {
+		log_line("shell music: SceShell 0x%08X isn't one Engram knows: the music's read from the lock screen\n",
+		         (unsigned)tinfo.module_nid);
 		return;
 	}
-	shell_state_at = (uint32_t)info.segments[1].vaddr + (SS_PLAY_STATE - SS_DUMP_DATA);
+	log_line("shell music: %s's SceShell\n", known->fw);
+	shell_state_at = (uint32_t)info.segments[1].vaddr + known->offset;
 	SceUID th = sceKernelCreateThread("engram_shell_music", shell_state_entry, 0xBF, 0x2000, 0, 0, NULL);
 	log_line("shell music: play state at 0x%08X, thread 0x%08X\n", (unsigned)shell_state_at, th);
 	if (th >= 0)
